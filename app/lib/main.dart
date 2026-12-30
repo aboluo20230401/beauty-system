@@ -47,6 +47,7 @@ class BeautyLedgerApp extends StatefulWidget {
 class _BeautyLedgerAppState extends State<BeautyLedgerApp> {
   LedgerRepository? _activeRepo;
   StaffSession? _session;
+  String? _bannerMessage;
 
   @override
   void initState() {
@@ -69,33 +70,37 @@ class _BeautyLedgerAppState extends State<BeautyLedgerApp> {
     setState(() {
       _activeRepo = demoRepo;
       _session = session;
+      _bannerMessage = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: AppConfig.shopName,
+      title: AppConfig.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       home: (_activeRepo != null && _session != null)
           ? HomeShell(
               repository: _activeRepo!,
               session: _session!,
-              onSignedOut: () {
+              onSignedOut: (reason) {
                 setState(() {
                   _activeRepo = null;
                   _session = null;
+                  _bannerMessage = reason;
                 });
               },
             )
           : LoginPage(
               hasSupabaseConfig: widget.hasSupabaseConfig,
               supabaseRepository: widget.supabaseRepository,
+              bannerMessage: _bannerMessage,
               onLoginSuccess: (repo, session) {
                 setState(() {
                   _activeRepo = repo;
                   _session = session;
+                  _bannerMessage = null;
                 });
               },
               onEnterDemoMode: _enterDemoMode,

@@ -12,13 +12,17 @@ class LedgerTab extends StatefulWidget {
   const LedgerTab({
     super.key,
     required this.repository,
+    required this.isOwner,
     required this.refreshSignal,
     required this.onDataChanged,
+    required this.onAccessRevoked,
   });
 
   final LedgerRepository repository;
+  final bool isOwner;
   final int refreshSignal;
   final VoidCallback onDataChanged;
+  final VoidCallback onAccessRevoked;
 
   @override
   State<LedgerTab> createState() => _LedgerTabState();
@@ -56,6 +60,9 @@ class _LedgerTabState extends State<LedgerTab> {
       );
       if (!mounted) return;
       setState(() => _entries = list);
+    } on StaffRemovedException {
+      if (!mounted) return;
+      widget.onAccessRevoked();
     } on LedgerException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
@@ -248,7 +255,8 @@ class _LedgerTabState extends State<LedgerTab> {
         final e = _entries[index];
         return _LedgerEntryCard(
           entry: e,
-          onReverse: e.canReverse ? () => _confirmReverse(e) : null,
+          onReverse:
+              (widget.isOwner && e.canReverse) ? () => _confirmReverse(e) : null,
         );
       },
     );
@@ -410,7 +418,7 @@ class _LedgerEntryCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '操作后余额：${MoneyFormat.formatCents(entry.balanceAfterCents)}${entry.note.isNotEmpty ? ' · ${entry.note}' : ''}',
+                        '操作后余额：${MoneyFormat.formatCents(entry.balanceAfterCents)}${entry.operatorName.isNotEmpty ? ' · 经手：${entry.operatorName}' : ''}${entry.note.isNotEmpty ? ' · ${entry.note}' : ''}',
                         style: const TextStyle(
                           fontSize: 13,
                           color: AppTheme.inkMuted,

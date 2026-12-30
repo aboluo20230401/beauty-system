@@ -5,7 +5,7 @@ import '../../core/app_theme.dart';
 import '../../data/ledger_repository.dart';
 import '../../data/models/ledger_models.dart';
 
-enum _AuthMode { signIn, signUp }
+enum _AuthMode { signIn, ownerSignUp, staffJoin }
 
 class LoginPage extends StatefulWidget {
   const LoginPage({
@@ -14,10 +14,12 @@ class LoginPage extends StatefulWidget {
     required this.onLoginSuccess,
     required this.onEnterDemoMode,
     this.supabaseRepository,
+    this.bannerMessage,
   });
 
   final bool hasSupabaseConfig;
   final LedgerRepository? supabaseRepository;
+  final String? bannerMessage;
   final void Function(LedgerRepository repo, StaffSession session)
       onLoginSuccess;
   final Future<void> Function() onEnterDemoMode;
@@ -32,12 +34,16 @@ class _LoginPageState extends State<LoginPage> {
   final _passwordCtrl = TextEditingController();
   final _confirmPwdCtrl = TextEditingController();
   final _shopNameCtrl = TextEditingController();
+  final _joinCodeCtrl = TextEditingController();
+  final _staffNameCtrl = TextEditingController();
   _AuthMode _mode = _AuthMode.signIn;
   bool _obscure = true;
   bool _loading = false;
   String? _error;
 
-  bool get _isSignUp => _mode == _AuthMode.signUp;
+  bool get _isOwnerSignUp => _mode == _AuthMode.ownerSignUp;
+  bool get _isStaffJoin => _mode == _AuthMode.staffJoin;
+  bool get _needsConfirmPwd => _isOwnerSignUp || _isStaffJoin;
 
   @override
   void dispose() {
@@ -45,6 +51,8 @@ class _LoginPageState extends State<LoginPage> {
     _passwordCtrl.dispose();
     _confirmPwdCtrl.dispose();
     _shopNameCtrl.dispose();
+    _joinCodeCtrl.dispose();
+    _staffNameCtrl.dispose();
     super.dispose();
   }
 
@@ -53,7 +61,7 @@ class _LoginPageState extends State<LoginPage> {
     final repo = widget.supabaseRepository;
     if (repo == null) {
       setState(() {
-        _error = '当前构建未注入 Supabase 地址与密钥，请先配置 .env.json 或使用离线体验模式。';
+        _error = '当前构建未注入云端配置，请使用离线体验模式。';
       });
       return;
     }
@@ -64,18 +72,29 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      final session = _isSignUp
-          ? await repo.signUp(
-              email: _emailCtrl.text.trim(),
-              password: _passwordCtrl.text,
-              shopName: _shopNameCtrl.text.trim().isEmpty
-                  ? '我的美业门店'
-                  : _shopNameCtrl.text.trim(),
-            )
-          : await repo.signIn(
-              email: _emailCtrl.text.trim(),
-              password: _passwordCtrl.text,
-            );
+      final StaffSession session;
+      switch (_mode) {
+        case _AuthMode.signIn:
+          session = await repo.signIn(
+            email: _emailCtrl.text.trim(),
+            password: _passwordCtrl.text,
+          );
+        case _AuthMode.ownerSignUp:
+          session = await repo.signUp(
+            email: _emailCtrl.text.trim(),
+            password: _passwordCtrl.text,
+            shopName: _shopNameCtrl.text.trim().isEmpty
+                ? '我的美业门店'
+                : _shopNameCtrl.text.trim(),
+          );
+        case _AuthMode.staffJoin:
+          session = await repo.signUpAsStaff(
+            email: _emailCtrl.text.trim(),
+            password: _passwordCtrl.text,
+            joinCode: _joinCodeCtrl.text.trim().toUpperCase(),
+            displayName: _staffNameCtrl.text.trim(),
+          );
+      }
       if (!mounted) return;
       widget.onLoginSuccess(repo, session);
     } on LedgerException catch (e) {
@@ -83,7 +102,7 @@ class _LoginPageState extends State<LoginPage> {
       setState(() => _error = e.message);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '${_isSignUp ? '注册' : '登录'}失败：$e');
+      setState(() => _error = '提交失败：$e');
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -97,27 +116,27 @@ class _LoginPageState extends State<LoginPage> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: const BoxConstraints(maxWidth: 430),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    width: 64,
-                    height: 64,
+                    width: 60,
+                    height: 60,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: AppTheme.primary,
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: BorderRadius.circular(16),
                     ),
                     child: const Icon(
                       Icons.content_cut_rounded,
                       color: Colors.white,
-                      size: 32,
+                      size: 30,
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
@@ -152,56 +171,58 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    '每位老板使用独立邮箱登录或注册，各自拥有完全隔离的专属门店账本与后台',
+                    '老板独立账本 · 员工邀请审批 · 离职秒级封禁权限',
                     style: TextStyle(
                       fontSize: 13.5,
                       color: AppTheme.inkMuted,
-                      height: 1.4,
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  if (!widget.hasSupabaseConfig) ...[
+                  const SizedBox(height: 18),
+                  if (widget.bannerMessage != null &&
+                      widget.bannerMessage!.isNotEmpty) ...[
                     Container(
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: AppTheme.amberSoft,
+                        color: AppTheme.dangerSoft,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: AppTheme.amber.withValues(alpha: 0.35),
+                          color: AppTheme.danger.withValues(alpha: 0.4),
                         ),
                       ),
-                      child: const Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
                         children: [
-                          Icon(Icons.info_outline,
-                              color: AppTheme.amber, size: 20),
-                          SizedBox(width: 10),
+                          const Icon(Icons.gpp_bad_outlined,
+                              color: AppTheme.danger, size: 20),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '当前安装包未注入云端配置，可点击下方「离线体验模式」预览全部功能。',
-                              style: TextStyle(
+                              widget.bannerMessage!,
+                              style: const TextStyle(
                                 fontSize: 13,
-                                color: AppTheme.ink,
-                                height: 1.45,
+                                color: AppTheme.danger,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                   ],
                   SegmentedButton<_AuthMode>(
+                    showSelectedIcon: false,
                     segments: const [
                       ButtonSegment(
                         value: _AuthMode.signIn,
-                        icon: Icon(Icons.login_rounded),
-                        label: Text('老板登录'),
+                        label: Text('账号登录'),
                       ),
                       ButtonSegment(
-                        value: _AuthMode.signUp,
-                        icon: Icon(Icons.storefront_outlined),
-                        label: Text('新店注册'),
+                        value: _AuthMode.ownerSignUp,
+                        label: Text('老板开店'),
+                      ),
+                      ButtonSegment(
+                        value: _AuthMode.staffJoin,
+                        label: Text('员工加入'),
                       ),
                     ],
                     selected: {_mode},
@@ -221,7 +242,7 @@ class _LoginPageState extends State<LoginPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (_isSignUp) ...[
+                            if (_isOwnerSignUp) ...[
                               TextFormField(
                                 controller: _shopNameCtrl,
                                 enabled: !_loading && widget.hasSupabaseConfig,
@@ -232,17 +253,57 @@ class _LoginPageState extends State<LoginPage> {
                                   prefixIcon: Icon(Icons.store_outlined),
                                 ),
                               ),
-                              const SizedBox(height: 14),
+                              const SizedBox(height: 12),
+                            ],
+                            if (_isStaffJoin) ...[
+                              TextFormField(
+                                controller: _joinCodeCtrl,
+                                enabled: !_loading && widget.hasSupabaseConfig,
+                                textCapitalization:
+                                    TextCapitalization.characters,
+                                textInputAction: TextInputAction.next,
+                                maxLength: 6,
+                                decoration: const InputDecoration(
+                                  labelText: '6 位门店邀请码 *',
+                                  hintText: '向老板索取 6 位字母数字码',
+                                  prefixIcon: Icon(Icons.vpn_key_outlined),
+                                  counterText: '',
+                                ),
+                                validator: (v) {
+                                  if ((v ?? '').trim().length != 6) {
+                                    return '请输入老板提供的 6 位门店邀请码';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _staffNameCtrl,
+                                enabled: !_loading && widget.hasSupabaseConfig,
+                                textInputAction: TextInputAction.next,
+                                decoration: const InputDecoration(
+                                  labelText: '员工真实姓名 *',
+                                  hintText: '将记录在每笔操作流水中',
+                                  prefixIcon: Icon(Icons.badge_outlined),
+                                ),
+                                validator: (v) {
+                                  if ((v ?? '').trim().isEmpty) {
+                                    return '请输入员工姓名';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 12),
                             ],
                             TextFormField(
                               controller: _emailCtrl,
                               enabled: !_loading && widget.hasSupabaseConfig,
                               keyboardType: TextInputType.emailAddress,
                               textInputAction: TextInputAction.next,
-                              decoration: const InputDecoration(
-                                labelText: '老板邮箱',
+                              decoration: InputDecoration(
+                                labelText: _isStaffJoin ? '员工邮箱 *' : '登录邮箱 *',
                                 hintText: 'yourname@example.com',
-                                prefixIcon: Icon(Icons.email_outlined),
+                                prefixIcon: const Icon(Icons.email_outlined),
                               ),
                               validator: (v) {
                                 final s = (v ?? '').trim();
@@ -252,18 +313,20 @@ class _LoginPageState extends State<LoginPage> {
                                 return null;
                               },
                             ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 12),
                             TextFormField(
                               controller: _passwordCtrl,
                               enabled: !_loading && widget.hasSupabaseConfig,
                               obscureText: _obscure,
-                              textInputAction: _isSignUp
+                              textInputAction: _needsConfirmPwd
                                   ? TextInputAction.next
                                   : TextInputAction.done,
                               onFieldSubmitted:
-                                  _isSignUp ? null : (_) => _submit(),
+                                  _needsConfirmPwd ? null : (_) => _submit(),
                               decoration: InputDecoration(
-                                labelText: _isSignUp ? '设置密码（至少 6 位）' : '登录密码',
+                                labelText: _needsConfirmPwd
+                                    ? '设置密码（至少 6 位）*'
+                                    : '登录密码 *',
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: IconButton(
                                   onPressed: () =>
@@ -282,8 +345,8 @@ class _LoginPageState extends State<LoginPage> {
                                 return null;
                               },
                             ),
-                            if (_isSignUp) ...[
-                              const SizedBox(height: 14),
+                            if (_needsConfirmPwd) ...[
+                              const SizedBox(height: 12),
                               TextFormField(
                                 controller: _confirmPwdCtrl,
                                 enabled: !_loading && widget.hasSupabaseConfig,
@@ -291,7 +354,7 @@ class _LoginPageState extends State<LoginPage> {
                                 textInputAction: TextInputAction.done,
                                 onFieldSubmitted: (_) => _submit(),
                                 decoration: const InputDecoration(
-                                  labelText: '确认密码',
+                                  labelText: '确认密码 *',
                                   prefixIcon: Icon(Icons.lock_reset_outlined),
                                 ),
                                 validator: (v) {
@@ -334,7 +397,11 @@ class _LoginPageState extends State<LoginPage> {
                                         color: Colors.white,
                                       ),
                                     )
-                                  : Text(_isSignUp ? '注册并开通专属账本' : '登录我的门店账本'),
+                                  : Text(switch (_mode) {
+                                      _AuthMode.signIn => '登录美业通',
+                                      _AuthMode.ownerSignUp => '注册并开通专属门店',
+                                      _AuthMode.staffJoin => '提交加入申请（待老板审核）',
+                                    }),
                             ),
                           ],
                         ),
@@ -343,18 +410,23 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   if (!widget.hasSupabaseConfig ||
                       AppConfig.demoModeDefault) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     OutlinedButton.icon(
                       onPressed: _loading ? null : widget.onEnterDemoMode,
                       icon: const Icon(Icons.play_circle_outline),
                       label: const Text('离线体验模式（本地演示数据）'),
                     ),
                   ],
-                  const SizedBox(height: 18),
-                  const Text(
-                    '数据库采用 PostgreSQL 行级安全（RLS）物理隔离，不同邮箱账号之间完全不可互看。',
+                  const SizedBox(height: 14),
+                  Text(
+                    _isStaffJoin
+                        ? '员工申请提交后需由老板在「员工管理」点击通过才可收银；老板可随时一键移除员工权限。'
+                        : '不同门店数据在数据库层通过 RLS 物理隔离，员工默认仅限收银与脱敏查卡。',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: AppTheme.inkMuted),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.inkMuted,
+                    ),
                   ),
                 ],
               ),

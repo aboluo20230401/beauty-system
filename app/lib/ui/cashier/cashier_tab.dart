@@ -13,13 +13,19 @@ class CashierTab extends StatefulWidget {
   const CashierTab({
     super.key,
     required this.repository,
+    required this.isOwner,
+    required this.staffMaxAmountCents,
     required this.refreshSignal,
     required this.onDataChanged,
+    required this.onAccessRevoked,
   });
 
   final LedgerRepository repository;
+  final bool isOwner;
+  final int staffMaxAmountCents;
   final int refreshSignal;
   final VoidCallback onDataChanged;
+  final VoidCallback onAccessRevoked;
 
   @override
   State<CashierTab> createState() => _CashierTabState();
@@ -64,6 +70,9 @@ class _CashierTabState extends State<CashierTab> {
       final list = await widget.repository.searchMembers(_searchCtrl.text);
       if (!mounted) return;
       setState(() => _members = list);
+    } on StaffRemovedException {
+      if (!mounted) return;
+      widget.onAccessRevoked();
     } on LedgerException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
@@ -85,6 +94,7 @@ class _CashierTabState extends State<CashierTab> {
       context,
       repository: widget.repository,
       initialQuery: _searchCtrl.text,
+      onAccessRevoked: widget.onAccessRevoked,
     );
     if (res == null || !mounted) return;
     widget.onDataChanged();
@@ -103,6 +113,9 @@ class _CashierTabState extends State<CashierTab> {
       repository: widget.repository,
       member: member,
       entryType: entryType,
+      isOwner: widget.isOwner,
+      staffMaxAmountCents: widget.staffMaxAmountCents,
+      onAccessRevoked: widget.onAccessRevoked,
     );
     if (receipt != null && mounted) {
       widget.onDataChanged();
@@ -175,7 +188,9 @@ class _CashierTabState extends State<CashierTab> {
                 children: [
                   Text(
                     query.isEmpty
-                        ? '最近活跃会员（共 ${_members.length} 位）'
+                        ? (widget.isOwner
+                            ? '最近活跃会员（共 ${_members.length} 位）'
+                            : '请输手机号后4位或姓名精准查卡')
                         : '匹配「$query」的会员（${_members.length} 位）',
                     style: const TextStyle(
                       fontSize: 13,
@@ -228,9 +243,15 @@ class _CashierTabState extends State<CashierTab> {
               size: 56, color: AppTheme.inkMuted),
           const SizedBox(height: 12),
           Text(
-            query.isEmpty ? '暂无会员，点击下方立即建档' : '未找到与「$query」匹配的会员',
+            query.isEmpty
+                ? (widget.isOwner
+                    ? '暂无会员，点击下方立即建档'
+                    : '为保护门店客源，员工端不展示全量名单\n请让顾客报手机号后 4 位或姓名进行精准检索')
+                : (!widget.isOwner && query.length < 2
+                    ? '请至少输入 2 位手机号尾号或姓名关键字'
+                    : '未找到与「$query」匹配的会员'),
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 16, color: AppTheme.inkMuted),
+            style: const TextStyle(fontSize: 15, color: AppTheme.inkMuted, height: 1.5),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(

@@ -40,6 +40,151 @@ enum PaymentChannel {
   }
 }
 
+enum WorkspaceStatus {
+  owner('owner'),
+  staffActive('staff_active'),
+  staffPending('staff_pending'),
+  staffRemoved('staff_removed'),
+  unassigned('unassigned');
+
+  const WorkspaceStatus(this.dbValue);
+  final String dbValue;
+
+  static WorkspaceStatus fromDb(String value) {
+    return WorkspaceStatus.values.firstWhere(
+      (e) => e.dbValue == value,
+      orElse: () => WorkspaceStatus.unassigned,
+    );
+  }
+}
+
+class WorkspaceContext {
+  const WorkspaceContext({
+    required this.status,
+    required this.shopOwnerId,
+    required this.shopName,
+    required this.displayName,
+    required this.joinCode,
+    required this.staffMaxAmountCents,
+    required this.pendingStaffCount,
+  });
+
+  final WorkspaceStatus status;
+  final String shopOwnerId;
+  final String shopName;
+  final String displayName;
+  final String joinCode;
+  final int staffMaxAmountCents;
+  final int pendingStaffCount;
+
+  bool get isOwner => status == WorkspaceStatus.owner;
+  bool get isStaffActive => status == WorkspaceStatus.staffActive;
+  bool get canAccessShop => isOwner || isStaffActive;
+
+  WorkspaceContext copyWith({
+    String? shopName,
+    String? joinCode,
+    int? staffMaxAmountCents,
+    int? pendingStaffCount,
+  }) {
+    return WorkspaceContext(
+      status: status,
+      shopOwnerId: shopOwnerId,
+      shopName: shopName ?? this.shopName,
+      displayName: displayName,
+      joinCode: joinCode ?? this.joinCode,
+      staffMaxAmountCents: staffMaxAmountCents ?? this.staffMaxAmountCents,
+      pendingStaffCount: pendingStaffCount ?? this.pendingStaffCount,
+    );
+  }
+
+  factory WorkspaceContext.fromMap(Map<String, dynamic> map) {
+    return WorkspaceContext(
+      status: WorkspaceStatus.fromDb((map['status'] as String?) ?? 'unassigned'),
+      shopOwnerId: (map['shop_owner_id'] as String?) ?? '',
+      shopName: (map['shop_name'] as String?) ?? '',
+      displayName: (map['display_name'] as String?) ?? '',
+      joinCode: (map['join_code'] as String?) ?? '',
+      staffMaxAmountCents:
+          ((map['staff_max_amount_cents'] as num?) ?? 0).toInt(),
+      pendingStaffCount: ((map['pending_staff_count'] as num?) ?? 0).toInt(),
+    );
+  }
+}
+
+enum StaffMemberStatus {
+  pending('pending', '待审核'),
+  active('active', '在职'),
+  removed('removed', '已移除');
+
+  const StaffMemberStatus(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static StaffMemberStatus fromDb(String value) {
+    return StaffMemberStatus.values.firstWhere(
+      (e) => e.dbValue == value,
+      orElse: () => StaffMemberStatus.removed,
+    );
+  }
+}
+
+class StaffMember {
+  const StaffMember({
+    required this.id,
+    required this.userId,
+    required this.email,
+    required this.displayName,
+    required this.status,
+    required this.createdAt,
+    this.approvedAt,
+    this.removedAt,
+  });
+
+  final String id;
+  final String userId;
+  final String email;
+  final String displayName;
+  final StaffMemberStatus status;
+  final DateTime createdAt;
+  final DateTime? approvedAt;
+  final DateTime? removedAt;
+
+  StaffMember copyWith({
+    StaffMemberStatus? status,
+    DateTime? approvedAt,
+    DateTime? removedAt,
+  }) {
+    return StaffMember(
+      id: id,
+      userId: userId,
+      email: email,
+      displayName: displayName,
+      status: status ?? this.status,
+      createdAt: createdAt,
+      approvedAt: approvedAt ?? this.approvedAt,
+      removedAt: removedAt ?? this.removedAt,
+    );
+  }
+
+  factory StaffMember.fromMap(Map<String, dynamic> map) {
+    return StaffMember(
+      id: map['id'] as String,
+      userId: (map['user_id'] as String?) ?? '',
+      email: (map['email'] as String?) ?? '',
+      displayName: (map['display_name'] as String?) ?? '',
+      status: StaffMemberStatus.fromDb((map['status'] as String?) ?? 'removed'),
+      createdAt: DateTime.parse(map['created_at'] as String),
+      approvedAt: map['approved_at'] != null
+          ? DateTime.parse(map['approved_at'] as String)
+          : null,
+      removedAt: map['removed_at'] != null
+          ? DateTime.parse(map['removed_at'] as String)
+          : null,
+    );
+  }
+}
+
 class StaffSession {
   const StaffSession({
     required this.userId,
@@ -56,12 +201,16 @@ class ShopProfile {
   const ShopProfile({
     required this.ownerId,
     required this.shopName,
+    required this.joinCode,
+    required this.staffMaxAmountCents,
     required this.createdAt,
     required this.updatedAt,
   });
 
   final String ownerId;
   final String shopName;
+  final String joinCode;
+  final int staffMaxAmountCents;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -70,6 +219,9 @@ class ShopProfile {
     return ShopProfile(
       ownerId: (map['owner_id'] as String?) ?? '',
       shopName: (map['shop_name'] as String? ?? '我的美业门店').trim(),
+      joinCode: (map['join_code'] as String?) ?? '',
+      staffMaxAmountCents:
+          ((map['staff_max_amount_cents'] as num?) ?? 200000).toInt(),
       createdAt: map['created_at'] != null
           ? DateTime.parse(map['created_at'] as String)
           : now,
@@ -151,6 +303,7 @@ class LedgerEntry {
     required this.operatorId,
     required this.note,
     required this.createdAt,
+    this.operatorName = '',
     this.reversedEntryId,
     this.isReversed = false,
   });
@@ -166,6 +319,7 @@ class LedgerEntry {
   final PaymentChannel paymentChannel;
   final String? reversedEntryId;
   final String operatorId;
+  final String operatorName;
   final String note;
   final DateTime createdAt;
   final bool isReversed;
@@ -186,6 +340,7 @@ class LedgerEntry {
       paymentChannel: paymentChannel,
       reversedEntryId: reversedEntryId,
       operatorId: operatorId,
+      operatorName: operatorName,
       note: note,
       createdAt: createdAt,
       isReversed: isReversed ?? this.isReversed,
@@ -194,14 +349,18 @@ class LedgerEntry {
 
   factory LedgerEntry.fromMap(
     Map<String, dynamic> map, {
-    bool isReversed = false,
+    bool? isReversedOverride,
   }) {
     final memberObj = map['beauty_members'] ?? map['members'];
-    String memberName = '';
-    String memberPhone = '';
+    String memberName = (map['member_name'] as String?) ?? '';
+    String memberPhone = (map['member_phone'] as String?) ?? '';
     if (memberObj is Map<String, dynamic>) {
-      memberName = (memberObj['name'] as String?) ?? '';
-      memberPhone = (memberObj['phone'] as String?) ?? '';
+      if (memberName.isEmpty) {
+        memberName = (memberObj['name'] as String?) ?? '';
+      }
+      if (memberPhone.isEmpty) {
+        memberPhone = (memberObj['phone'] as String?) ?? '';
+      }
     }
     return LedgerEntry(
       id: map['id'] as String,
@@ -216,9 +375,11 @@ class LedgerEntry {
           PaymentChannel.fromDb(map['payment_channel'] as String),
       reversedEntryId: map['reversed_entry_id'] as String?,
       operatorId: (map['operator_id'] as String?) ?? '',
+      operatorName: (map['operator_name'] as String?) ?? '',
       note: (map['note'] as String?) ?? '',
       createdAt: DateTime.parse(map['created_at'] as String),
-      isReversed: isReversed,
+      isReversed:
+          isReversedOverride ?? ((map['is_reversed'] as bool?) ?? false),
     );
   }
 }
@@ -236,6 +397,7 @@ class TransactionReceipt {
     required this.balanceAfterCents,
     required this.createdAt,
     required this.note,
+    this.operatorName = '',
   });
 
   final bool duplicated;
@@ -249,6 +411,7 @@ class TransactionReceipt {
   final int balanceAfterCents;
   final DateTime createdAt;
   final String note;
+  final String operatorName;
 }
 
 class DailySummary {
@@ -293,4 +456,10 @@ class LedgerException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class StaffRemovedException extends LedgerException {
+  const StaffRemovedException([
+    super.message = '您的员工权限已被门店移除或未激活，已自动退出登录',
+  ]);
 }

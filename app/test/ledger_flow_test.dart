@@ -226,5 +226,139 @@ void main() {
         throwsA(isA<LedgerException>()),
       );
     });
+
+    test('staff lifecycle & anti-abuse: invite -> pending -> approve -> masked search -> limit guard -> owner-only guard -> instant removal', () async {
+      final shopRepo = InMemoryLedgerRepository(seedDemoData: false);
+
+      // 1. 老板开店建档，拿到 6 位邀请码（默认限额 ¥2,000）
+      await shopRepo.signUp(
+        email: 'owner@salon.com',
+        password: 'password123',
+        shopName: '星辰造型',
+      );
+      final ownerCtx = await shopRepo.getWorkspaceStatus();
+      expect(ownerCtx.isOwner, isTrue);
+      expect(ownerCtx.joinCode.length, 6);
+      expect(ownerCtx.staffMaxAmountCents, 200000);
+
+      final customer = await shopRepo.createMember(
+        name: '林小姐',
+        phone: '13888885678',
+      );
+
+      // 2. 员工凭 6 位邀请码申请加入 -> 进入 pending（不可查卡/不可记账）
+      await shopRepo.signOut();
+      await shopRepo.signUpAsStaff(
+        email: 'xiao_zhang@salon.com',
+        password: 'password123',
+        joinCode: ownerCtx.joinCode,
+        displayName: '小张',
+      );
+      final pendingCtx = await shopRepo.getWorkspaceStatus();
+      expect(pendingCtx.status, WorkspaceStatus.staffPending);
+      expect(
+        () => shopRepo.searchMembers('5678'),
+        throwsA(isA<StaffRemovedException>()),
+      );
+
+      // 3. 老板审批通过员工申请
+      await shopRepo.signOut();
+      await shopRepo.signIn(email: 'owner@salon.com', password: 'password123');
+      final staffList = await shopRepo.listStaff();
+      expect(staffList.length, 1);
+      expect(staffList.first.status, StaffMemberStatus.pending);
+      await shopRepo.approveStaff(staffList.first.id);
+
+      // 4. 员工登录后验证防作恶红线
+      await shopRepo.signOut();
+      await shopRepo.signIn(
+          email: 'xiao_zhang@salon.com', password: 'password123');
+      final staffCtx = await shopRepo.getWorkspaceStatus();
+      expect(staffCtx.isStaffActive, isTrue);
+      expect(staffCtx.joinCode, isEmpty); // 员工不可见邀请码
+
+      // 4a. 防偷客源：空搜索和1字符搜索返回空；尾号搜索仅返回脱敏手机号
+      expect(await shopRepo.searchMembers(''), isEmpty);
+      expect(await shopRepo.searchMembers('8'), isEmpty);
+      final staffFound = await shopRepo.searchMembers('5678');
+      expect(staffFound.length, 1);
+      expect(staffFound.first.phone, '138****5678');
+
+      // 4b. 员工禁止导出全量会员/流水、禁止改资料
+      expect(() => shopRepo.listAllMembers(), throwsA(isA<LedgerException>()));
+      expect(() => shopRepo.listAllLedgerEntries(),
+          throwsA(isA<LedgerException>()));
+      expect(
+        () => shopRepo.updateMemberProfile(
+          memberId: customer.id,
+          name: '恶意改名',
+          phone: '13888885678',
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+
+      // 4c. 单笔金额上限护栏：超过 ¥2,000 被拦截，限额内正常充值
+      expect(
+        () => shopRepo.recordTransaction(
+          requestId: 'staff-over-limit',
+          member: staffFound.first,
+          entryType: LedgerEntryType.recharge,
+          amountCents: 200100,
+          paymentChannel: PaymentChannel.wechatQr,
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+      final staffRecharge = await shopRepo.recordTransaction(
+        requestId: 'staff-ok-1',
+        member: staffFound.first,
+        entryType: LedgerEntryType.recharge,
+        amountCents: 50000,
+        paymentChannel: PaymentChannel.wechatQr,
+        note: '小张收银',
+      );
+      expect(staffRecharge.operatorName, '小张');
+      expect(staffRecharge.balanceAfterCents, 50000);
+
+      // 4d. 员工禁止红字冲正
+      final staffLogs = await shopRepo.listLedgerEntries();
+      expect(staffLogs.length, 1);
+      expect(
+        () => shopRepo.reverseLedgerEntry(
+          requestId: 'staff-rev-attack',
+          targetEntry: staffLogs.first,
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+
+      // 5. 老板点击离职移除员工并刷新邀请码
+      await shopRepo.signOut();
+      await shopRepo.signIn(email: 'owner@salon.com', password: 'password123');
+      await shopRepo.removeStaff(staffList.first.id);
+      final rotated = await shopRepo.rotateJoinCode();
+      expect(rotated.joinCode, isNot(ownerCtx.joinCode));
+
+      // 老板历史流水仍完整保留操作人「小张」审计记录
+      final ownerLogs = await shopRepo.listLedgerEntries();
+      expect(ownerLogs.length, 1);
+      expect(ownerLogs.first.operatorName, '小张');
+
+      // 6. 离职员工秒级失效，且无法用新旧邀请码重入
+      await shopRepo.signOut();
+      await shopRepo.signIn(
+          email: 'xiao_zhang@salon.com', password: 'password123');
+      expect((await shopRepo.getWorkspaceStatus()).status,
+          WorkspaceStatus.staffRemoved);
+      expect(
+        () => shopRepo.searchMembers('5678'),
+        throwsA(isA<StaffRemovedException>()),
+      );
+      expect(
+        () => shopRepo.requestJoinShop(
+          joinCode: rotated.joinCode,
+          displayName: '小张',
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+    });
   });
 }

@@ -14,6 +14,7 @@ Future<({Member member, bool openRecharge})?> showCreateMemberSheet(
   BuildContext context, {
   required LedgerRepository repository,
   String initialQuery = '',
+  VoidCallback? onAccessRevoked,
 }) {
   return showModalBottomSheet<({Member member, bool openRecharge})>(
     context: context,
@@ -26,6 +27,7 @@ Future<({Member member, bool openRecharge})?> showCreateMemberSheet(
     builder: (ctx) => _CreateMemberSheet(
       repository: repository,
       initialQuery: initialQuery,
+      onAccessRevoked: onAccessRevoked,
     ),
   );
 }
@@ -34,10 +36,12 @@ class _CreateMemberSheet extends StatefulWidget {
   const _CreateMemberSheet({
     required this.repository,
     required this.initialQuery,
+    this.onAccessRevoked,
   });
 
   final LedgerRepository repository;
   final String initialQuery;
+  final VoidCallback? onAccessRevoked;
 
   @override
   State<_CreateMemberSheet> createState() => _CreateMemberSheetState();
@@ -86,6 +90,10 @@ class _CreateMemberSheetState extends State<_CreateMemberSheet> {
       );
       if (!mounted) return;
       Navigator.of(context).pop((member: member, openRecharge: _goRecharge));
+    } on StaffRemovedException {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onAccessRevoked?.call();
     } on LedgerException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
@@ -197,8 +205,11 @@ Future<TransactionReceipt?> showTransactionFlow(
   required LedgerRepository repository,
   required Member member,
   required LedgerEntryType entryType,
+  bool isOwner = true,
+  int staffMaxAmountCents = 0,
   int? presetAmountCents,
   String? presetNote,
+  VoidCallback? onAccessRevoked,
 }) async {
   assert(entryType == LedgerEntryType.recharge ||
       entryType == LedgerEntryType.consume);
@@ -215,8 +226,11 @@ Future<TransactionReceipt?> showTransactionFlow(
       repository: repository,
       member: member,
       entryType: entryType,
+      isOwner: isOwner,
+      staffMaxAmountCents: staffMaxAmountCents,
       presetAmountCents: presetAmountCents,
       presetNote: presetNote,
+      onAccessRevoked: onAccessRevoked,
     ),
   );
 
@@ -236,15 +250,21 @@ class _TransactionInputSheet extends StatefulWidget {
     required this.repository,
     required this.member,
     required this.entryType,
+    this.isOwner = true,
+    this.staffMaxAmountCents = 0,
     this.presetAmountCents,
     this.presetNote,
+    this.onAccessRevoked,
   });
 
   final LedgerRepository repository;
   final Member member;
   final LedgerEntryType entryType;
+  final bool isOwner;
+  final int staffMaxAmountCents;
   final int? presetAmountCents;
   final String? presetNote;
+  final VoidCallback? onAccessRevoked;
 
   @override
   State<_TransactionInputSheet> createState() => _TransactionInputSheetState();
@@ -298,6 +318,13 @@ class _TransactionInputSheetState extends State<_TransactionInputSheet> {
           '余额不足：当前余额 ${MoneyFormat.formatCents(widget.member.balanceCents)}，无法扣款 ${MoneyFormat.formatCents(cents)}');
       return;
     }
+    if (!widget.isOwner &&
+        widget.staffMaxAmountCents > 0 &&
+        cents > widget.staffMaxAmountCents) {
+      setState(() => _error =
+          '单笔金额超出员工操作限额（上限 ${MoneyFormat.formatCents(widget.staffMaxAmountCents)}），请联系老板亲自操作');
+      return;
+    }
     setState(() {
       _error = null;
       _confirmStep = true;
@@ -337,6 +364,10 @@ class _TransactionInputSheetState extends State<_TransactionInputSheet> {
       );
       if (!mounted) return;
       Navigator.of(context).pop(receipt);
+    } on StaffRemovedException {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onAccessRevoked?.call();
     } on LedgerException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
