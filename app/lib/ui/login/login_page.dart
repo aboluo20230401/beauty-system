@@ -5,6 +5,8 @@ import '../../core/app_theme.dart';
 import '../../data/ledger_repository.dart';
 import '../../data/models/ledger_models.dart';
 
+enum _AuthMode { signIn, signUp }
+
 class LoginPage extends StatefulWidget {
   const LoginPage({
     super.key,
@@ -28,14 +30,21 @@ class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _confirmPwdCtrl = TextEditingController();
+  final _shopNameCtrl = TextEditingController();
+  _AuthMode _mode = _AuthMode.signIn;
   bool _obscure = true;
   bool _loading = false;
   String? _error;
+
+  bool get _isSignUp => _mode == _AuthMode.signUp;
 
   @override
   void dispose() {
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _confirmPwdCtrl.dispose();
+    _shopNameCtrl.dispose();
     super.dispose();
   }
 
@@ -55,10 +64,18 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      final session = await repo.signIn(
-        email: _emailCtrl.text.trim(),
-        password: _passwordCtrl.text,
-      );
+      final session = _isSignUp
+          ? await repo.signUp(
+              email: _emailCtrl.text.trim(),
+              password: _passwordCtrl.text,
+              shopName: _shopNameCtrl.text.trim().isEmpty
+                  ? '我的美业门店'
+                  : _shopNameCtrl.text.trim(),
+            )
+          : await repo.signIn(
+              email: _emailCtrl.text.trim(),
+              password: _passwordCtrl.text,
+            );
       if (!mounted) return;
       widget.onLoginSuccess(repo, session);
     } on LedgerException catch (e) {
@@ -66,7 +83,7 @@ class _LoginPageState extends State<LoginPage> {
       setState(() => _error = e.message);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '登录失败：$e');
+      setState(() => _error = '${_isSignUp ? '注册' : '登录'}失败：$e');
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -80,7 +97,7 @@ class _LoginPageState extends State<LoginPage> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
@@ -100,7 +117,7 @@ class _LoginPageState extends State<LoginPage> {
                       size: 32,
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 18),
                   Text(
                     AppConfig.shopName,
                     style: const TextStyle(
@@ -111,13 +128,14 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    '门店内部会员储值记账端 · 仅限老板与店员登录',
+                    '每位老板使用独立邮箱登录或注册，各自拥有完全隔离的专属门店账本与后台',
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 13.5,
                       color: AppTheme.inkMuted,
+                      height: 1.4,
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
                   if (!widget.hasSupabaseConfig) ...[
                     Container(
                       padding: const EdgeInsets.all(14),
@@ -136,7 +154,7 @@ class _LoginPageState extends State<LoginPage> {
                           SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              '尚未注入 Supabase 连接配置（SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY）。可先点击下方「离线体验模式」预览全部记账功能，配置好 .env.json 后即可直连云端账本。',
+                              '当前安装包未注入云端配置，可点击下方「离线体验模式」预览全部功能。',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: AppTheme.ink,
@@ -149,6 +167,28 @@ class _LoginPageState extends State<LoginPage> {
                     ),
                     const SizedBox(height: 16),
                   ],
+                  SegmentedButton<_AuthMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: _AuthMode.signIn,
+                        icon: Icon(Icons.login_rounded),
+                        label: Text('老板登录'),
+                      ),
+                      ButtonSegment(
+                        value: _AuthMode.signUp,
+                        icon: Icon(Icons.storefront_outlined),
+                        label: Text('新店注册'),
+                      ),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: _loading
+                        ? null
+                        : (s) => setState(() {
+                              _mode = s.first;
+                              _error = null;
+                            }),
+                  ),
+                  const SizedBox(height: 14),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -157,14 +197,27 @@ class _LoginPageState extends State<LoginPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (_isSignUp) ...[
+                              TextFormField(
+                                controller: _shopNameCtrl,
+                                enabled: !_loading && widget.hasSupabaseConfig,
+                                textInputAction: TextInputAction.next,
+                                decoration: const InputDecoration(
+                                  labelText: '门店名称（选填）',
+                                  hintText: '例如：阿杰造型、悦美工作室',
+                                  prefixIcon: Icon(Icons.store_outlined),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                            ],
                             TextFormField(
                               controller: _emailCtrl,
                               enabled: !_loading && widget.hasSupabaseConfig,
                               keyboardType: TextInputType.emailAddress,
                               textInputAction: TextInputAction.next,
                               decoration: const InputDecoration(
-                                labelText: '店员邮箱',
-                                hintText: 'boss@shop.com',
+                                labelText: '老板邮箱',
+                                hintText: 'yourname@example.com',
                                 prefixIcon: Icon(Icons.email_outlined),
                               ),
                               validator: (v) {
@@ -180,10 +233,13 @@ class _LoginPageState extends State<LoginPage> {
                               controller: _passwordCtrl,
                               enabled: !_loading && widget.hasSupabaseConfig,
                               obscureText: _obscure,
-                              textInputAction: TextInputAction.done,
-                              onFieldSubmitted: (_) => _submit(),
+                              textInputAction: _isSignUp
+                                  ? TextInputAction.next
+                                  : TextInputAction.done,
+                              onFieldSubmitted:
+                                  _isSignUp ? null : (_) => _submit(),
                               decoration: InputDecoration(
-                                labelText: '登录密码',
+                                labelText: _isSignUp ? '设置密码（至少 6 位）' : '登录密码',
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: IconButton(
                                   onPressed: () =>
@@ -202,6 +258,26 @@ class _LoginPageState extends State<LoginPage> {
                                 return null;
                               },
                             ),
+                            if (_isSignUp) ...[
+                              const SizedBox(height: 14),
+                              TextFormField(
+                                controller: _confirmPwdCtrl,
+                                enabled: !_loading && widget.hasSupabaseConfig,
+                                obscureText: _obscure,
+                                textInputAction: TextInputAction.done,
+                                onFieldSubmitted: (_) => _submit(),
+                                decoration: const InputDecoration(
+                                  labelText: '确认密码',
+                                  prefixIcon: Icon(Icons.lock_reset_outlined),
+                                ),
+                                validator: (v) {
+                                  if (v != _passwordCtrl.text) {
+                                    return '两次输入的密码不一致';
+                                  }
+                                  return null;
+                                },
+                              ),
+                            ],
                             if (_error != null) ...[
                               const SizedBox(height: 12),
                               Container(
@@ -234,7 +310,7 @@ class _LoginPageState extends State<LoginPage> {
                                         color: Colors.white,
                                       ),
                                     )
-                                  : const Text('登录门店账本'),
+                                  : Text(_isSignUp ? '注册并开通专属账本' : '登录我的门店账本'),
                             ),
                           ],
                         ),
@@ -250,9 +326,9 @@ class _LoginPageState extends State<LoginPage> {
                       label: const Text('离线体验模式（本地演示数据）'),
                     ),
                   ],
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 18),
                   const Text(
-                    '账号由老板在 Supabase 后台统一创建，不开放外部公开注册。',
+                    '数据库采用 PostgreSQL 行级安全（RLS）物理隔离，不同邮箱账号之间完全不可互看。',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12, color: AppTheme.inkMuted),
                   ),

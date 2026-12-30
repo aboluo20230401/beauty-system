@@ -27,9 +27,51 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _tabIndex = 0;
   int _refreshSignal = 0;
+  String _shopName = AppConfig.shopName;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadShopProfile();
+  }
+
+  Future<void> _loadShopProfile() async {
+    try {
+      final profile = await widget.repository.getOrCreateShopProfile(
+        defaultName: AppConfig.shopName,
+      );
+      if (!mounted) return;
+      setState(() => _shopName = profile.shopName);
+    } catch (_) {
+      // 弱网下保留默认标题，不阻断收银主流程
+    }
+  }
 
   void _notifyDataChanged() {
     setState(() => _refreshSignal++);
+  }
+
+  Future<void> _openShopSettings() async {
+    final newName = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _ShopSettingsSheet(
+        repository: widget.repository,
+        session: widget.session,
+        currentShopName: _shopName,
+      ),
+    );
+    if (newName != null && mounted) {
+      setState(() => _shopName = newName);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('门店名称已更新为「$newName」')),
+      );
+    }
   }
 
   Future<void> _confirmSignOut() async {
@@ -40,7 +82,7 @@ class _HomeShellState extends State<HomeShell> {
         content: Text(
           widget.session.isDemo
               ? '确认退出演示模式返回登录页？'
-              : '当前账号：${widget.session.email}\n确认退出门店账本登录吗？',
+              : '当前账号：${widget.session.email}\n退出后可切换其他老板邮箱登录。',
         ),
         actions: [
           TextButton(
@@ -61,11 +103,16 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final titles = [AppConfig.shopName, '今日账本与冲正', '会员管理与备份'];
+    final titles = [_shopName, '今日账本与冲正', '会员管理与备份'];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[_tabIndex]),
         actions: [
+          IconButton(
+            tooltip: '门店与账号设置',
+            onPressed: _openShopSettings,
+            icon: const Icon(Icons.storefront_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 4),
             child: TextButton.icon(
@@ -116,6 +163,7 @@ class _HomeShellState extends State<HomeShell> {
                 ),
                 MembersTab(
                   repository: widget.repository,
+                  shopName: _shopName,
                   refreshSignal: _refreshSignal,
                   onDataChanged: _notifyDataChanged,
                 ),
@@ -149,6 +197,141 @@ class _HomeShellState extends State<HomeShell> {
             label: '会员备份',
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ShopSettingsSheet extends StatefulWidget {
+  const _ShopSettingsSheet({
+    required this.repository,
+    required this.session,
+    required this.currentShopName,
+  });
+
+  final LedgerRepository repository;
+  final StaffSession session;
+  final String currentShopName;
+
+  @override
+  State<_ShopSettingsSheet> createState() => _ShopSettingsSheetState();
+}
+
+class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
+  late final TextEditingController _nameCtrl;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.currentShopName);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '门店名称不能为空');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final updated = await widget.repository.updateShopName(name);
+      if (!mounted) return;
+      Navigator.of(context).pop(updated.shopName);
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = '保存失败：$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, inset + 24),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              '专属门店与账号设置',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.canvas,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '当前老板账号：${widget.session.email}',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    '本账号下的会员、流水与备份与其他老板账号完全隔离。',
+                    style: TextStyle(fontSize: 12.5, color: AppTheme.inkMuted),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _nameCtrl,
+              enabled: !_saving,
+              decoration: const InputDecoration(
+                labelText: '门店显示名称',
+                hintText: '例如：阿杰造型工作室',
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(_error!, style: const TextStyle(color: AppTheme.danger)),
+            ],
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _saving ? null : _save,
+              child: _saving
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('保存门店名称'),
+            ),
+          ],
+        ),
       ),
     );
   }

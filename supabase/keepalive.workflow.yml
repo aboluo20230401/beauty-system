@@ -17,11 +17,11 @@ jobs:
             exit 0
           fi
 
-      - name: Ping Supabase health_check RPC
+      - name: Ping Supabase beauty_health_check RPC
         if: ${{ secrets.SUPABASE_URL != '' && secrets.SUPABASE_ANON_KEY != '' }}
         run: |
           STATUS=$(curl -sS -o /tmp/resp.json -w "%{http_code}" \
-            -X POST "${{ secrets.SUPABASE_URL }}/rest/v1/rpc/health_check" \
+            -X POST "${{ secrets.SUPABASE_URL }}/rest/v1/rpc/beauty_health_check" \
             -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
             -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}" \
             -H "Content-Type: application/json" \

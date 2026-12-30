@@ -12,7 +12,19 @@ abstract class LedgerRepository {
     required String password,
   });
 
+  Future<StaffSession> signUp({
+    required String email,
+    required String password,
+    String shopName = '我的美业门店',
+  });
+
   Future<void> signOut();
+
+  Future<ShopProfile> getOrCreateShopProfile({
+    String defaultName = '我的美业门店',
+  });
+
+  Future<ShopProfile> updateShopName(String shopName);
 
   Future<List<Member>> searchMembers(String query);
 
@@ -55,9 +67,13 @@ abstract class LedgerRepository {
   Future<List<LedgerEntry>> listAllLedgerEntries();
 }
 
-/// 正式 Supabase 实现：全部资金写操作经由 PostgreSQL SECURITY DEFINER RPC 事务执行。
+/// 正式 Supabase 实现（多老板强隔离 + 独立 beauty_* 表与 RPC）：
+/// 每位老板以自己的邮箱登录，数据在数据库层通过 owner_id = auth.uid() 完全隔离。
 class SupabaseLedgerRepository implements LedgerRepository {
   SupabaseLedgerRepository(this._client);
+
+  static const _membersTable = 'beauty_members';
+  static const _ledgerTable = 'beauty_ledger_entries';
 
   final SupabaseClient _client;
 
@@ -82,12 +98,22 @@ class SupabaseLedgerRepository implements LedgerRepository {
       if (lower.contains('invalid login credentials')) {
         return '邮箱或密码不正确，请核对后重试';
       }
+      if (lower.contains('already registered') ||
+          lower.contains('user already exists')) {
+        return '该邮箱已注册，请切换到「老板登录」直接登录';
+      }
+      if (lower.contains('email not confirmed')) {
+        return '邮箱尚未完成验证，请在收件箱点击验证链接或联系管理员';
+      }
+      if (lower.contains('password should be at least')) {
+        return '密码长度不足，请至少输入 6 位密码';
+      }
       return err.message;
     }
     if (err is PostgrestException) {
       if (err.code == '23505') {
         if (err.message.contains('phone')) {
-          return '该手机号已建档，请直接搜索该会员';
+          return '本门店该手机号已建档，请直接搜索该会员';
         }
         return '存在重复记录，请刷新后重试';
       }
@@ -121,15 +147,75 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<StaffSession> signUp({
+    required String email,
+    required String password,
+    String shopName = '我的美业门店',
+  }) async {
+    try {
+      final res = await _client.auth.signUp(
+        email: email.trim(),
+        password: password,
+      );
+      final user = res.user;
+      if (user == null) {
+        throw const LedgerException('注册未返回账号信息，请重试');
+      }
+      if (res.session == null) {
+        throw const LedgerException('账号已注册，请先前往邮箱确认验证链接后再登录');
+      }
+      final trimmedShop = shopName.trim();
+      await getOrCreateShopProfile(
+        defaultName: trimmedShop.isEmpty ? '我的美业门店' : trimmedShop,
+      );
+      return StaffSession(
+        userId: user.id,
+        email: user.email ?? email.trim(),
+        isDemo: false,
+      );
+    } catch (e) {
+      throw LedgerException(_friendlyError(e));
+    }
+  }
+
+  @override
   Future<void> signOut() async {
     await _client.auth.signOut();
+  }
+
+  @override
+  Future<ShopProfile> getOrCreateShopProfile({
+    String defaultName = '我的美业门店',
+  }) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_get_or_create_shop_profile',
+        params: {'p_default_name': defaultName.trim()},
+      );
+      return ShopProfile.fromMap(Map<String, dynamic>.from(data as Map));
+    } catch (e) {
+      throw LedgerException(_friendlyError(e));
+    }
+  }
+
+  @override
+  Future<ShopProfile> updateShopName(String shopName) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_update_shop_name',
+        params: {'p_shop_name': shopName.trim()},
+      );
+      return ShopProfile.fromMap(Map<String, dynamic>.from(data as Map));
+    } catch (e) {
+      throw LedgerException(_friendlyError(e));
+    }
   }
 
   @override
   Future<List<Member>> searchMembers(String query) async {
     try {
       final data = await _client.rpc(
-        'search_members',
+        'beauty_search_members',
         params: {'p_query': query.trim()},
       );
       final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
@@ -143,7 +229,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   Future<List<Member>> listAllMembers() async {
     try {
       final rows = await _client
-          .from('members')
+          .from(_membersTable)
           .select()
           .order('updated_at', ascending: false);
       return (rows as List<dynamic>)
@@ -162,9 +248,14 @@ class SupabaseLedgerRepository implements LedgerRepository {
     String note = '',
   }) async {
     try {
+      final uid = _client.auth.currentUser?.id;
+      if (uid == null) {
+        throw const LedgerException('未授权操作：请先登录账号');
+      }
       final row = await _client
-          .from('members')
+          .from(_membersTable)
           .insert({
+            'owner_id': uid,
             'name': name.trim(),
             'phone': phone.trim(),
             'balance_cents': 0,
@@ -187,7 +278,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }) async {
     try {
       final data = await _client.rpc(
-        'update_member_profile',
+        'beauty_update_member_profile',
         params: {
           'p_member_id': memberId,
           'p_name': name.trim(),
@@ -212,7 +303,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }) async {
     try {
       final data = await _client.rpc(
-        'record_transaction',
+        'beauty_record_transaction',
         params: {
           'p_request_id': requestId,
           'p_member_id': member.id,
@@ -249,7 +340,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }) async {
     try {
       final data = await _client.rpc(
-        'reverse_ledger_entry',
+        'beauty_reverse_ledger_entry',
         params: {
           'p_request_id': requestId,
           'p_target_entry_id': targetEntry.id,
@@ -281,7 +372,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   Future<Set<String>> _fetchReversedIds(List<String> entryIds) async {
     if (entryIds.isEmpty) return const {};
     final rows = await _client
-        .from('ledger_entries')
+        .from(_ledgerTable)
         .select('reversed_entry_id')
         .inFilter('reversed_entry_id', entryIds);
     return (rows as List<dynamic>)
@@ -298,7 +389,9 @@ class SupabaseLedgerRepository implements LedgerRepository {
     int limit = 200,
   }) async {
     try {
-      var query = _client.from('ledger_entries').select('*, members(name, phone)');
+      var query = _client
+          .from(_ledgerTable)
+          .select('*, $_membersTable(name, phone)');
       if (memberId != null && memberId.isNotEmpty) {
         query = query.eq('member_id', memberId);
       }
@@ -333,8 +426,8 @@ class SupabaseLedgerRepository implements LedgerRepository {
   Future<List<LedgerEntry>> listAllLedgerEntries() async {
     try {
       final rows = await _client
-          .from('ledger_entries')
-          .select('*, members(name, phone)')
+          .from(_ledgerTable)
+          .select('*, $_membersTable(name, phone)')
           .order('created_at', ascending: false);
       final maps = (rows as List<dynamic>).cast<Map<String, dynamic>>();
       final reversedIds = maps
@@ -353,19 +446,27 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }
 }
 
-/// 内存账本实现：与 PostgreSQL RPC 业务铁律保持 100% 语义一致，
-/// 同时支撑自动化测试与配置 Supabase 前的「离线体验模式」。
+class _OwnerBucket {
+  _OwnerBucket({required this.profile});
+
+  ShopProfile profile;
+  final Map<String, Member> members = {};
+  final List<LedgerEntry> entries = [];
+}
+
+/// 内存账本实现：与 PostgreSQL 多老板 RLS + RPC 业务铁律保持 100% 语义一致，
+/// 同时支撑自动化测试（含多老板跨店隔离回归测试）与离线体验模式。
 class InMemoryLedgerRepository implements LedgerRepository {
   InMemoryLedgerRepository({bool seedDemoData = true}) {
     if (seedDemoData) {
-      _seed();
+      _seedDemoOwner();
     }
   }
 
   final _uuid = const Uuid();
   StaffSession? _session;
-  final Map<String, Member> _members = {};
-  final List<LedgerEntry> _entries = [];
+  final Map<String, ({String userId, String password})> _usersByEmail = {};
+  final Map<String, _OwnerBucket> _bucketsByOwner = {};
 
   @override
   bool get isDemoMode => true;
@@ -373,7 +474,32 @@ class InMemoryLedgerRepository implements LedgerRepository {
   @override
   StaffSession? get currentSession => _session;
 
-  void _seed() {
+  _OwnerBucket _bucketFor(String ownerId, {String defaultName = '我的美业门店'}) {
+    return _bucketsByOwner.putIfAbsent(ownerId, () {
+      final now = DateTime.now();
+      return _OwnerBucket(
+        profile: ShopProfile(
+          ownerId: ownerId,
+          shopName: defaultName,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    });
+  }
+
+  _OwnerBucket _requireBucket() {
+    final s = _session;
+    if (s == null) {
+      throw const LedgerException('未授权操作：请先登录账号');
+    }
+    return _bucketFor(s.userId);
+  }
+
+  void _seedDemoOwner() {
+    const ownerId = 'demo-staff';
+    _usersByEmail['demo@shop.local'] = (userId: ownerId, password: 'demo-password');
+    final bucket = _bucketFor(ownerId, defaultName: '演示美发门店');
     final now = DateTime.now();
     final m1 = Member(
       id: 'demo-m-1',
@@ -403,10 +529,10 @@ class InMemoryLedgerRepository implements LedgerRepository {
       updatedAt: now.subtract(const Duration(hours: 5)),
     );
     for (final m in [m1, m2, m3]) {
-      _members[m.id] = m;
+      bucket.members[m.id] = m;
     }
 
-    _entries.addAll([
+    bucket.entries.addAll([
       LedgerEntry(
         id: 'demo-e-1',
         requestId: 'seed-req-1',
@@ -417,7 +543,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
         amountCents: 40000,
         balanceAfterCents: 40000,
         paymentChannel: PaymentChannel.wechatQr,
-        operatorId: 'demo-staff',
+        operatorId: ownerId,
         note: '微信码充值',
         createdAt: now.subtract(const Duration(hours: 4)),
       ),
@@ -431,7 +557,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
         amountCents: -3800,
         balanceAfterCents: 36200,
         paymentChannel: PaymentChannel.balance,
-        operatorId: 'demo-staff',
+        operatorId: ownerId,
         note: '精剪洗吹',
         createdAt: now.subtract(const Duration(hours: 2)),
       ),
@@ -445,17 +571,11 @@ class InMemoryLedgerRepository implements LedgerRepository {
         amountCents: 50000,
         balanceAfterCents: 50000,
         paymentChannel: PaymentChannel.alipayQr,
-        operatorId: 'demo-staff',
+        operatorId: ownerId,
         note: '支付宝码充值',
         createdAt: now.subtract(const Duration(hours: 1)),
       ),
     ]);
-  }
-
-  void _requireAuth() {
-    if (_session == null) {
-      throw const LedgerException('未授权操作：请先登录店员账号');
-    }
   }
 
   @override
@@ -463,11 +583,44 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required String email,
     required String password,
   }) async {
-    _session = StaffSession(
-      userId: 'demo-staff',
-      email: email.trim().isEmpty ? 'demo@shop.local' : email.trim(),
-      isDemo: true,
-    );
+    final normalized = email.trim().toLowerCase();
+    final effectiveEmail =
+        normalized.isEmpty ? 'demo@shop.local' : normalized;
+    final existing = _usersByEmail[effectiveEmail];
+    if (existing != null) {
+      if (existing.password != password) {
+        throw const LedgerException('邮箱或密码不正确，请核对后重试');
+      }
+      _session = StaffSession(
+        userId: existing.userId,
+        email: effectiveEmail,
+        isDemo: true,
+      );
+      return _session!;
+    }
+    // 兼容无预先注册的测试场景自动建桶
+    final uid = _uuid.v4();
+    _usersByEmail[effectiveEmail] = (userId: uid, password: password);
+    _bucketFor(uid);
+    _session = StaffSession(userId: uid, email: effectiveEmail, isDemo: true);
+    return _session!;
+  }
+
+  @override
+  Future<StaffSession> signUp({
+    required String email,
+    required String password,
+    String shopName = '我的美业门店',
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    if (_usersByEmail.containsKey(normalized)) {
+      throw const LedgerException('该邮箱已注册，请切换到「老板登录」直接登录');
+    }
+    final uid = _uuid.v4();
+    _usersByEmail[normalized] = (userId: uid, password: password);
+    final trimmedShop = shopName.trim();
+    _bucketFor(uid, defaultName: trimmedShop.isEmpty ? '我的美业门店' : trimmedShop);
+    _session = StaffSession(userId: uid, email: normalized, isDemo: true);
     return _session!;
   }
 
@@ -477,10 +630,37 @@ class InMemoryLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<ShopProfile> getOrCreateShopProfile({
+    String defaultName = '我的美业门店',
+  }) async {
+    final s = _session;
+    if (s == null) {
+      throw const LedgerException('未授权访问：请先登录账号');
+    }
+    return _bucketFor(s.userId, defaultName: defaultName).profile;
+  }
+
+  @override
+  Future<ShopProfile> updateShopName(String shopName) async {
+    final bucket = _requireBucket();
+    final trimmed = shopName.trim();
+    if (trimmed.isEmpty) {
+      throw const LedgerException('门店名称不能为空');
+    }
+    bucket.profile = ShopProfile(
+      ownerId: bucket.profile.ownerId,
+      shopName: trimmed,
+      createdAt: bucket.profile.createdAt,
+      updatedAt: DateTime.now(),
+    );
+    return bucket.profile;
+  }
+
+  @override
   Future<List<Member>> searchMembers(String query) async {
-    _requireAuth();
+    final bucket = _requireBucket();
     final q = query.trim().toLowerCase();
-    final all = _members.values.toList();
+    final all = bucket.members.values.toList();
     if (q.isEmpty) {
       all.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return all.take(50).toList();
@@ -512,8 +692,8 @@ class InMemoryLedgerRepository implements LedgerRepository {
 
   @override
   Future<List<Member>> listAllMembers() async {
-    _requireAuth();
-    final all = _members.values.toList()
+    final bucket = _requireBucket();
+    final all = bucket.members.values.toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return all;
   }
@@ -524,7 +704,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required String phone,
     String note = '',
   }) async {
-    _requireAuth();
+    final bucket = _requireBucket();
     final trimmedName = name.trim();
     final trimmedPhone = phone.trim();
     if (trimmedName.isEmpty) {
@@ -533,8 +713,8 @@ class InMemoryLedgerRepository implements LedgerRepository {
     if (trimmedPhone.length < 4) {
       throw const LedgerException('手机号至少 4 位');
     }
-    if (_members.values.any((m) => m.phone == trimmedPhone)) {
-      throw const LedgerException('该手机号已建档，请直接搜索该会员');
+    if (bucket.members.values.any((m) => m.phone == trimmedPhone)) {
+      throw const LedgerException('本门店该手机号已建档，请直接搜索该会员');
     }
     final now = DateTime.now();
     final member = Member(
@@ -546,7 +726,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
       createdAt: now,
       updatedAt: now,
     );
-    _members[member.id] = member;
+    bucket.members[member.id] = member;
     return member;
   }
 
@@ -557,10 +737,10 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required String phone,
     String note = '',
   }) async {
-    _requireAuth();
-    final existing = _members[memberId];
+    final bucket = _requireBucket();
+    final existing = bucket.members[memberId];
     if (existing == null) {
-      throw const LedgerException('未找到指定会员');
+      throw const LedgerException('未找到指定会员或无权操作');
     }
     final trimmedName = name.trim();
     final trimmedPhone = phone.trim();
@@ -570,8 +750,9 @@ class InMemoryLedgerRepository implements LedgerRepository {
     if (trimmedPhone.length < 4) {
       throw const LedgerException('手机号至少 4 位');
     }
-    if (_members.values.any((m) => m.id != memberId && m.phone == trimmedPhone)) {
-      throw const LedgerException('该手机号已被其他会员占用');
+    if (bucket.members.values
+        .any((m) => m.id != memberId && m.phone == trimmedPhone)) {
+      throw const LedgerException('该手机号已被本门店其他会员占用');
     }
     final updated = existing.copyWith(
       name: trimmedName,
@@ -579,7 +760,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
       note: note.trim(),
       updatedAt: DateTime.now(),
     );
-    _members[memberId] = updated;
+    bucket.members[memberId] = updated;
     return updated;
   }
 
@@ -592,7 +773,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required PaymentChannel paymentChannel,
     String note = '',
   }) async {
-    _requireAuth();
+    final bucket = _requireBucket();
     if (requestId.trim().isEmpty) {
       throw const LedgerException('缺少幂等请求标识 request_id');
     }
@@ -611,10 +792,9 @@ class InMemoryLedgerRepository implements LedgerRepository {
       throw const LedgerException('消费扣款渠道必须为 balance');
     }
 
-    // 幂等检查
-    for (final existing in _entries) {
+    for (final existing in bucket.entries) {
       if (existing.requestId == requestId) {
-        final curMember = _members[existing.memberId] ?? member;
+        final curMember = bucket.members[existing.memberId] ?? member;
         return TransactionReceipt(
           duplicated: true,
           entryId: existing.id,
@@ -631,9 +811,9 @@ class InMemoryLedgerRepository implements LedgerRepository {
       }
     }
 
-    final current = _members[member.id];
+    final current = bucket.members[member.id];
     if (current == null) {
-      throw const LedgerException('未找到指定会员');
+      throw const LedgerException('未找到指定会员或无权操作');
     }
 
     final signedAmount =
@@ -647,7 +827,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
 
     final newBalance = current.balanceCents + signedAmount;
     final now = DateTime.now();
-    _members[current.id] = current.copyWith(
+    bucket.members[current.id] = current.copyWith(
       balanceCents: newBalance,
       updatedAt: now,
     );
@@ -666,7 +846,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
       note: note.trim(),
       createdAt: now,
     );
-    _entries.add(entry);
+    bucket.entries.add(entry);
 
     return TransactionReceipt(
       duplicated: false,
@@ -689,12 +869,12 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required LedgerEntry targetEntry,
     String note = '手动错账冲正',
   }) async {
-    _requireAuth();
+    final bucket = _requireBucket();
     if (requestId.trim().isEmpty) {
       throw const LedgerException('缺少幂等请求标识 request_id');
     }
 
-    for (final existing in _entries) {
+    for (final existing in bucket.entries) {
       if (existing.requestId == requestId) {
         return TransactionReceipt(
           duplicated: true,
@@ -712,21 +892,22 @@ class InMemoryLedgerRepository implements LedgerRepository {
       }
     }
 
-    final targetIndex = _entries.indexWhere((e) => e.id == targetEntry.id);
+    final targetIndex =
+        bucket.entries.indexWhere((e) => e.id == targetEntry.id);
     if (targetIndex < 0) {
-      throw const LedgerException('目标流水不存在');
+      throw const LedgerException('目标流水不存在或无权操作');
     }
-    final target = _entries[targetIndex];
+    final target = bucket.entries[targetIndex];
     if (target.entryType == LedgerEntryType.voidReversal) {
       throw const LedgerException('冲正流水本身不能再次被冲正');
     }
-    if (_entries.any((e) => e.reversedEntryId == target.id)) {
+    if (bucket.entries.any((e) => e.reversedEntryId == target.id)) {
       throw const LedgerException('该笔流水已被撤销，请勿重复冲正');
     }
 
-    final member = _members[target.memberId];
+    final member = bucket.members[target.memberId];
     if (member == null) {
-      throw const LedgerException('未找到指定会员');
+      throw const LedgerException('未找到指定会员或无权操作');
     }
     final reverseAmount = -target.amountCents;
     final newBalance = member.balanceCents + reverseAmount;
@@ -737,7 +918,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     }
 
     final now = DateTime.now();
-    _members[member.id] = member.copyWith(
+    bucket.members[member.id] = member.copyWith(
       balanceCents: newBalance,
       updatedAt: now,
     );
@@ -758,7 +939,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
       note: effectiveNote,
       createdAt: now,
     );
-    _entries.add(reversal);
+    bucket.entries.add(reversal);
 
     return TransactionReceipt(
       duplicated: false,
@@ -775,13 +956,16 @@ class InMemoryLedgerRepository implements LedgerRepository {
     );
   }
 
-  List<LedgerEntry> _hydrateReversed(Iterable<LedgerEntry> raw) {
-    final reversedIds = _entries
+  List<LedgerEntry> _hydrateReversed(
+    _OwnerBucket bucket,
+    Iterable<LedgerEntry> raw,
+  ) {
+    final reversedIds = bucket.entries
         .map((e) => e.reversedEntryId)
         .whereType<String>()
         .toSet();
     return raw.map((e) {
-      final latestMember = _members[e.memberId];
+      final latestMember = bucket.members[e.memberId];
       return LedgerEntry(
         id: e.id,
         requestId: e.requestId,
@@ -807,8 +991,8 @@ class InMemoryLedgerRepository implements LedgerRepository {
     String? memberId,
     int limit = 200,
   }) async {
-    _requireAuth();
-    Iterable<LedgerEntry> result = _entries;
+    final bucket = _requireBucket();
+    Iterable<LedgerEntry> result = bucket.entries;
     if (memberId != null && memberId.isNotEmpty) {
       result = result.where((e) => e.memberId == memberId);
     }
@@ -820,15 +1004,15 @@ class InMemoryLedgerRepository implements LedgerRepository {
         return !local.isBefore(start) && local.isBefore(end);
       });
     }
-    final list = _hydrateReversed(result)
+    final list = _hydrateReversed(bucket, result)
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return list.take(limit).toList();
   }
 
   @override
   Future<List<LedgerEntry>> listAllLedgerEntries() async {
-    _requireAuth();
-    final list = _hydrateReversed(_entries)
+    final bucket = _requireBucket();
+    final list = _hydrateReversed(bucket, bucket.entries)
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return list;
   }

@@ -162,5 +162,69 @@ void main() {
         throwsA(isA<LedgerException>()),
       );
     });
+
+    test('multi-owner strict isolation: two bosses cannot see or mutate each other and may share member phone numbers', () async {
+      final multiRepo = InMemoryLedgerRepository(seedDemoData: false);
+
+      // 老板 A 注册并建档充值
+      await multiRepo.signUp(
+        email: 'bossA@shop.com',
+        password: 'password123',
+        shopName: 'A 门店',
+      );
+      expect((await multiRepo.getOrCreateShopProfile()).shopName, 'A 门店');
+      final memberA = await multiRepo.createMember(
+        name: '同号顾客-A',
+        phone: '13800009999',
+      );
+      await multiRepo.recordTransaction(
+        requestId: 'req-a-1',
+        member: memberA,
+        entryType: LedgerEntryType.recharge,
+        amountCents: 20000,
+        paymentChannel: PaymentChannel.wechatQr,
+      );
+      final entriesA = await multiRepo.listAllLedgerEntries();
+      expect(entriesA.length, 1);
+
+      // 切换到老板 B 注册
+      await multiRepo.signOut();
+      await multiRepo.signUp(
+        email: 'bossB@shop.com',
+        password: 'password123',
+        shopName: 'B 门店',
+      );
+      expect((await multiRepo.getOrCreateShopProfile()).shopName, 'B 门店');
+
+      // 老板 B 看不到老板 A 的任何会员与流水
+      expect(await multiRepo.listAllMembers(), isEmpty);
+      expect(await multiRepo.listAllLedgerEntries(), isEmpty);
+
+      // 老板 B 可以建档相同手机号顾客且余额独立为 0
+      final memberB = await multiRepo.createMember(
+        name: '同号顾客-B',
+        phone: '13800009999',
+      );
+      expect(memberB.balanceCents, 0);
+
+      // 老板 B 尝试对老板 A 的会员记账或冲正必须被拦截
+      expect(
+        () => multiRepo.recordTransaction(
+          requestId: 'req-cross-attack',
+          member: memberA,
+          entryType: LedgerEntryType.consume,
+          amountCents: 1000,
+          paymentChannel: PaymentChannel.balance,
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+      expect(
+        () => multiRepo.reverseLedgerEntry(
+          requestId: 'req-cross-rev',
+          targetEntry: entriesA.first,
+        ),
+        throwsA(isA<LedgerException>()),
+      );
+    });
   });
 }

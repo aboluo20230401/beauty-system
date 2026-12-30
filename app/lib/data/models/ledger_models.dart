@@ -52,6 +52,34 @@ class StaffSession {
   final bool isDemo;
 }
 
+class ShopProfile {
+  const ShopProfile({
+    required this.ownerId,
+    required this.shopName,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String ownerId;
+  final String shopName;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  factory ShopProfile.fromMap(Map<String, dynamic> map) {
+    final now = DateTime.now().toUtc();
+    return ShopProfile(
+      ownerId: (map['owner_id'] as String?) ?? '',
+      shopName: (map['shop_name'] as String? ?? '我的美业门店').trim(),
+      createdAt: map['created_at'] != null
+          ? DateTime.parse(map['created_at'] as String)
+          : now,
+      updatedAt: map['updated_at'] != null
+          ? DateTime.parse(map['updated_at'] as String)
+          : now,
+    );
+  }
+}
+
 class Member {
   const Member({
     required this.id,
@@ -168,7 +196,7 @@ class LedgerEntry {
     Map<String, dynamic> map, {
     bool isReversed = false,
   }) {
-    final memberObj = map['members'];
+    final memberObj = map['beauty_members'] ?? map['members'];
     String memberName = '';
     String memberPhone = '';
     if (memberObj is Map<String, dynamic>) {

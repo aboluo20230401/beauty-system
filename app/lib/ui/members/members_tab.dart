@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
-import '../../config/app_config.dart';
 import '../../core/app_theme.dart';
 import '../../core/csv_exporter.dart';
 import '../../core/money_format.dart';
@@ -16,11 +15,13 @@ class MembersTab extends StatefulWidget {
   const MembersTab({
     super.key,
     required this.repository,
+    required this.shopName,
     required this.refreshSignal,
     required this.onDataChanged,
   });
 
   final LedgerRepository repository;
+  final String shopName;
   final int refreshSignal;
   final VoidCallback onDataChanged;
 
@@ -86,7 +87,7 @@ class _MembersTabState extends State<MembersTab> {
       await CsvExporter.exportAndShare(
         members: members,
         entries: entries,
-        shopName: AppConfig.shopName,
+        shopName: widget.shopName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
