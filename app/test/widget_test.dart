@@ -34,6 +34,16 @@ void main() {
       expect(find.text('张女士'), findsOneWidget);
       expect(find.text('李先生'), findsOneWidget);
 
+      // 2b. 点击张女士用户名/余额栏，弹出该顾客全部消费与充值记录（按时间从近到远）
+      await tester.tap(find.text('张女士'));
+      await tester.pumpAndSettle();
+      expect(find.text('张女士 · 消费记录'), findsOneWidget);
+      expect(find.text('精剪洗吹'), findsNothing); // 备注在组合文本中
+      expect(find.textContaining('精剪洗吹'), findsOneWidget);
+      expect(find.textContaining('微信码充值'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+
       // 3. 点击第一个会员（张女士，余额 ¥362.00）的消费扣款
       await tester.tap(find.text('消费扣款').first);
       await tester.pumpAndSettle();

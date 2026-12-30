@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_theme.dart';
@@ -121,6 +122,23 @@ class _CashierTabState extends State<CashierTab> {
       widget.onDataChanged();
       await _loadMembers();
     }
+  }
+
+  Future<void> _openMemberHistory(Member member) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _MemberHistorySheet(
+        repository: widget.repository,
+        member: member,
+        onAccessRevoked: widget.onAccessRevoked,
+      ),
+    );
   }
 
   @override
@@ -251,7 +269,11 @@ class _CashierTabState extends State<CashierTab> {
                     ? '请至少输入 2 位手机号尾号或姓名关键字'
                     : '未找到与「$query」匹配的会员'),
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 15, color: AppTheme.inkMuted, height: 1.5),
+            style: const TextStyle(
+              fontSize: 15,
+              color: AppTheme.inkMuted,
+              height: 1.5,
+            ),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -271,6 +293,7 @@ class _CashierTabState extends State<CashierTab> {
         final member = _members[index];
         return _MemberCashierCard(
           member: member,
+          onViewHistory: () => _openMemberHistory(member),
           onConsume: () => _handleTransaction(member, LedgerEntryType.consume),
           onRecharge: () =>
               _handleTransaction(member, LedgerEntryType.recharge),
@@ -283,11 +306,13 @@ class _CashierTabState extends State<CashierTab> {
 class _MemberCashierCard extends StatelessWidget {
   const _MemberCashierCard({
     required this.member,
+    required this.onViewHistory,
     required this.onConsume,
     required this.onRecharge,
   });
 
   final Member member;
+  final VoidCallback onViewHistory;
   final VoidCallback onConsume;
   final VoidCallback onRecharge;
 
@@ -295,98 +320,130 @@ class _MemberCashierCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasBalance = member.balanceCents > 0;
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+            InkWell(
+              onTap: onViewHistory,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Flexible(
-                            child: Text(
-                              member.name,
-                              style: const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.ink,
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  member.name,
+                                  style: const TextStyle(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.ink,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.canvas,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: AppTheme.border),
+                                ),
+                                child: Text(
+                                  '尾号 ${PhoneMask.last4(member.phone)}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            PhoneMask.mask(member.phone),
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: AppTheme.inkMuted,
+                            ),
+                          ),
+                          if (member.note.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              member.note,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppTheme.inkMuted,
+                              ),
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.canvas,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: AppTheme.border),
-                            ),
-                            child: Text(
-                              '尾号 ${PhoneMask.last4(member.phone)}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.ink,
-                              ),
-                            ),
-                          ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        PhoneMask.mask(member.phone),
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: AppTheme.inkMuted,
-                        ),
-                      ),
-                      if (member.note.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          member.note,
-                          style: const TextStyle(
-                            fontSize: 12.5,
+                    ),
+                    const SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        const Text(
+                          '卡内余额',
+                          style: TextStyle(
+                            fontSize: 12,
                             color: AppTheme.inkMuted,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          MoneyFormat.formatCents(member.balanceCents),
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                            color: hasBalance
+                                ? AppTheme.primary
+                                : AppTheme.inkMuted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '消费记录',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AppTheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
+                              color: AppTheme.primary,
+                            ),
+                          ],
                         ),
                       ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    const Text(
-                      '卡内余额',
-                      style: TextStyle(fontSize: 12, color: AppTheme.inkMuted),
-                    ),
-                    Text(
-                      MoneyFormat.formatCents(member.balanceCents),
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                        color: hasBalance ? AppTheme.primary : AppTheme.inkMuted,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
@@ -418,6 +475,338 @@ class _MemberCashierCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+enum _HistoryFilter { all, consumeOnly, rechargeOnly }
+
+/// 顾客全部消费与充值明细抽屉（老板与员工点击收银卡片上的用户名/余额栏均可查看，按日期由近到远排列）
+class _MemberHistorySheet extends StatefulWidget {
+  const _MemberHistorySheet({
+    required this.repository,
+    required this.member,
+    required this.onAccessRevoked,
+  });
+
+  final LedgerRepository repository;
+  final Member member;
+  final VoidCallback onAccessRevoked;
+
+  @override
+  State<_MemberHistorySheet> createState() => _MemberHistorySheetState();
+}
+
+class _MemberHistorySheetState extends State<_MemberHistorySheet> {
+  _HistoryFilter _filter = _HistoryFilter.all;
+  bool _loading = true;
+  String? _error;
+  List<LedgerEntry> _entries = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final list = await widget.repository.listLedgerEntries(
+        memberId: widget.member.id,
+        limit: 500,
+      );
+      // 兜底确保严格按时间从近到远（由上向下）排序
+      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      if (!mounted) return;
+      setState(() => _entries = list);
+    } on StaffRemovedException {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onAccessRevoked();
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '加载记录失败：$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  List<LedgerEntry> _filteredEntries() {
+    switch (_filter) {
+      case _HistoryFilter.all:
+        return _entries;
+      case _HistoryFilter.consumeOnly:
+        return _entries
+            .where((e) => e.entryType == LedgerEntryType.consume)
+            .toList();
+      case _HistoryFilter.rechargeOnly:
+        return _entries
+            .where((e) => e.entryType == LedgerEntryType.recharge)
+            .toList();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = _filteredEntries();
+    final dtFmt = DateFormat('yyyy-MM-dd HH:mm');
+    final maxH = MediaQuery.of(context).size.height * 0.82;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxH),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${widget.member.name} · 消费记录',
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${PhoneMask.mask(widget.member.phone)} · 当前余额 ${MoneyFormat.formatCents(widget.member.balanceCents)}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppTheme.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<_HistoryFilter>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: _HistoryFilter.all,
+                        label: Text('全部记录'),
+                      ),
+                      ButtonSegment(
+                        value: _HistoryFilter.consumeOnly,
+                        label: Text('仅看消费'),
+                      ),
+                      ButtonSegment(
+                        value: _HistoryFilter.rechargeOnly,
+                        label: Text('仅看充值'),
+                      ),
+                    ],
+                    selected: {_filter},
+                    onSelectionChanged: (s) =>
+                        setState(() => _filter = s.first),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: AppTheme.border),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _load,
+              child: _loading && _entries.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? ListView(
+                          padding: const EdgeInsets.all(24),
+                          children: [
+                            Text(_error!, textAlign: TextAlign.center),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: _load,
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        )
+                      : visible.isEmpty
+                          ? ListView(
+                              padding: const EdgeInsets.all(36),
+                              children: const [
+                                Icon(Icons.receipt_long_outlined,
+                                    size: 48, color: AppTheme.inkMuted),
+                                SizedBox(height: 10),
+                                Text(
+                                  '暂无相关记录',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: AppTheme.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                              itemCount: visible.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (context, idx) {
+                                final e = visible[idx];
+                                final (tagBg, tagFg) = switch (e.entryType) {
+                                  LedgerEntryType.recharge => (
+                                      AppTheme.primarySoft,
+                                      AppTheme.primary
+                                    ),
+                                  LedgerEntryType.consume => (
+                                      AppTheme.dangerSoft,
+                                      AppTheme.danger
+                                    ),
+                                  LedgerEntryType.voidReversal => (
+                                      AppTheme.amberSoft,
+                                      AppTheme.amber
+                                    ),
+                                };
+                                return Card(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(13),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 7,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: tagBg,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              5),
+                                                    ),
+                                                    child: Text(
+                                                      e.entryType.label,
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: tagFg,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    e.paymentChannel.label,
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      color: AppTheme.inkMuted,
+                                                    ),
+                                                  ),
+                                                  if (e.isReversed) ...[
+                                                    const SizedBox(width: 6),
+                                                    Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 1,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: AppTheme.border,
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: const Text(
+                                                        '已冲正',
+                                                        style: TextStyle(
+                                                          fontSize: 10.5,
+                                                          color:
+                                                              AppTheme.inkMuted,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                dtFmt.format(
+                                                    e.createdAt.toLocal()),
+                                                style: const TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontFeatures: [
+                                                    FontFeature.tabularFigures()
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                '操作后余额：${MoneyFormat.formatCents(e.balanceAfterCents)}${e.operatorName.isNotEmpty ? ' · 经手：${e.operatorName}' : ''}${e.note.isNotEmpty ? ' · ${e.note}' : ''}',
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  color: AppTheme.inkMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          MoneyFormat.formatCents(
+                                            e.amountCents,
+                                            signed: true,
+                                          ),
+                                          style: TextStyle(
+                                            fontSize: 19,
+                                            fontWeight: FontWeight.w900,
+                                            color: e.isReversed
+                                                ? AppTheme.inkMuted
+                                                : tagFg,
+                                            decoration: e.isReversed
+                                                ? TextDecoration.lineThrough
+                                                : null,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures()
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -2271,7 +2271,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     final ctx = _resolveActive();
     final bucket = ctx.bucket;
     Iterable<LedgerEntry> result = bucket.entries;
-    if (!ctx.isOwner) {
+    if (!ctx.isOwner && (memberId == null || memberId.isEmpty)) {
       result = result.where((e) => e.operatorId == _session!.userId);
     }
     if (memberId != null && memberId.isNotEmpty) {

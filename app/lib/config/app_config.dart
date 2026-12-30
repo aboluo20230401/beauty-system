@@ -14,7 +14,7 @@ class AppConfig {
       _publishableKey.isNotEmpty ? _publishableKey : _legacyAnonKey;
 
   static const String appName = '美业通';
-  static const String appVersion = '2.0';
+  static const String appVersion = '2.1';
 
   static const String shopName = String.fromEnvironment(
     'SHOP_NAME',

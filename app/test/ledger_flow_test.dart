@@ -319,9 +319,13 @@ void main() {
       expect(staffRecharge.operatorName, '小张');
       expect(staffRecharge.balanceAfterCents, 50000);
 
-      // 4d. 员工禁止红字冲正
+      // 4d. 员工禁止红字冲正；但按 memberId 查看指定顾客明细时，可看该顾客全部历史记录（含老板经手）且手机号脱敏
       final staffLogs = await shopRepo.listLedgerEntries();
       expect(staffLogs.length, 1);
+      final customerHistoryForStaff =
+          await shopRepo.listLedgerEntries(memberId: customer.id);
+      expect(customerHistoryForStaff.length, 1);
+      expect(customerHistoryForStaff.first.memberPhone, '138****5678');
       expect(
         () => shopRepo.reverseLedgerEntry(
           requestId: 'staff-rev-attack',
