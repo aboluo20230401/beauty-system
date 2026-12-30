@@ -14,21 +14,34 @@
   - 每次资金操作绑定前端生成 `request_id`（UUID v4）实现幂等防重 + 行级锁防并发
 - **运维兜底**：GitHub Actions 定时保活防 7 天休眠 + App 内一键导出 UTF-8 BOM CSV 备份
 
-## 调研与设计文档
+## 仓库目录
 
-完整行业与技术调研资料已归档至 [docs/research/README.md](./docs/research/README.md)：
+- `app/` — Flutter Android 客户端源码（支持 Supabase 正式账本与无密钥离线体验模式）
+- `supabase/migrations/0001_init_barbershop_ledger.sql` — 正式建表、归一化/不可变触发器、RLS 与 5 个 RPC 函数
+- `supabase/README.md` — Supabase 免费版 3 分钟初始化与店员建号指南
+- `supabase/keepalive.workflow.yml` — 防免费版 7 天休眠定时心跳工作流模板（复制到 `.github/workflows/supabase-keepalive.yml` 即可启用）
+- `docs/research/` — NotebookLM 完整行业与技术调研报告（见 [docs/research/README.md](./docs/research/README.md)）
 
-- [00-独立理发店会员记账App开发文档与SQL脚本.md](./docs/research/00-独立理发店会员记账App开发文档与SQL脚本.md)
-- [01-微信小程序纯储值会员系统调研.md](./docs/research/01-微信小程序纯储值会员系统调研.md)
-- [02-小微单店轻量化小程序架构调研.md](./docs/research/02-小微单店轻量化小程序架构调研.md)
-- [03-中国理发店会员系统深度调研.md](./docs/research/03-中国理发店会员系统深度调研.md)
-- [04-Supabase独立App架构调研.md](./docs/research/04-Supabase独立App架构调研.md)
-- [05-微信服务号申请与认证费用调研摘要.md](./docs/research/05-微信服务号申请与认证费用调研摘要.md)
-- [06-参考来源清单.md](./docs/research/06-参考来源清单.md)
+## 快速启动与打包
 
-## 目录结构（规划）
+1. 按 [supabase/README.md](./supabase/README.md) 创建免费 Supabase 项目并执行 `0001_init_barbershop_ledger.sql`。
+2. 复制环境变量模板并填入真实连接参数（`.env.json` 已被 `.gitignore` 忽略，严禁提交）：
+   ```bash
+   cp app/.env.example app/.env.json
+   ```
+3. 本地检查与测试：
+   ```bash
+   cd app
+   flutter analyze
+   flutter test
+   ```
+4. 运行与打包正式 Android APK：
+   ```bash
+   # 连接正式 Supabase 运行 / 打包
+   flutter run --dart-define-from-file=.env.json
+   flutter build apk --release --dart-define-from-file=.env.json
 
-- `docs/research/` — NotebookLM 调研报告与参考来源
-- `supabase/migrations/` — Supabase PostgreSQL 正式建表、触发器、RLS 与 RPC 迁移脚本
-- `app/` — Flutter Android 客户端源码
-- `.github/workflows/` — Supabase 免费版保活定时工作流
+   # 未配置 Supabase 时可直接打包离线体验版 APK 预览全部交互
+   flutter build apk --release
+   ```
+   输出路径：`app/build/app/outputs/flutter-apk/app-release.apk`（如需更小体积可加 `--split-per-abi`）。
