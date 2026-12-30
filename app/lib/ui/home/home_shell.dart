@@ -273,9 +273,22 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              '专属门店与账号设置',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            const Row(
+              children: [
+                Text(
+                  '专属门店与账号设置',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+                Spacer(),
+                Text(
+                  '${AppConfig.appName} v${AppConfig.appVersion}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.inkMuted,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             Container(

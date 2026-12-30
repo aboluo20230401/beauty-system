@@ -11,9 +11,12 @@ class AppConfig {
   static String get supabasePublishableKey =>
       _publishableKey.isNotEmpty ? _publishableKey : _legacyAnonKey;
 
+  static const String appName = '美业通';
+  static const String appVersion = '1.0';
+
   static const String shopName = String.fromEnvironment(
     'SHOP_NAME',
-    defaultValue: '美业会员账本',
+    defaultValue: appName,
   );
 
   static const bool demoModeDefault = bool.fromEnvironment(

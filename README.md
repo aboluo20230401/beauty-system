@@ -1,4 +1,4 @@
-# beauty-system（美业会员账本）
+# 美业通 v1.0（beauty-system）
 
 美业数字化与会员管理系统（MVP：**Flutter + Supabase 免费版独立 Android App**）。
 

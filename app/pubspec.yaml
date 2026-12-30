@@ -1,5 +1,5 @@
 name: beauty_ledger
-description: "美业会员账本 - 独立单店储值会员记账端"
+description: "美业通 - 美业数字化与会员管理系统"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
