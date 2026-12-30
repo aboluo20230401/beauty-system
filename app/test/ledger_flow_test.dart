@@ -360,5 +360,110 @@ void main() {
         throwsA(isA<LedgerException>()),
       );
     });
+
+    test('v2.0 commercial SaaS: phone auth, unpaid activation gate, activation code redemption, tiered password reset & mandatory password change', () async {
+      final saasRepo = InMemoryLedgerRepository(
+        seedDemoData: false,
+        requireLicenseOnSignUp: true,
+      );
+
+      // 1. 平台超管账号初始化
+      await saasRepo.signUp(
+        email: 'admin@platform.com',
+        password: 'adminpassword',
+        shopName: '平台总控',
+        realName: '平台超管',
+      );
+      saasRepo.promoteToPlatformAdmin('admin@platform.com');
+      final codes = await saasRepo.adminGenerateCodes(
+        planType: 'yearly',
+        count: 1,
+        note: '给张老板的年卡',
+      );
+      expect(codes.length, 1);
+      final activationCode = codes.first.code;
+      expect(activationCode.startsWith('MYT-'), isTrue);
+
+      // 2. 新老板用「真实姓名 + 11位手机号 + 密码」注册开店 -> 默认未开通拦截写操作
+      await saasRepo.signOut();
+      await saasRepo.signUp(
+        email: '13811112222',
+        phone: '13811112222',
+        realName: '张大老板',
+        password: 'oldpassword',
+        shopName: '张记美发',
+      );
+      final unpaidWs = await saasRepo.getWorkspaceStatus();
+      expect(unpaidWs.licenseStatus, LicenseStatus.pendingActivation);
+      expect(
+        () => saasRepo.createMember(name: '测试客', phone: '13900001234'),
+        throwsA(isA<LedgerException>()),
+      );
+
+      // 3. 老板兑换激活码 -> 立即解锁正式授权，可正常建档
+      await saasRepo.redeemActivationCode(activationCode);
+      final paidWs = await saasRepo.getWorkspaceStatus();
+      expect(paidWs.licenseStatus, LicenseStatus.active);
+      expect(paidWs.licensePlan, 'yearly');
+      final m = await saasRepo.createMember(name: '王女士', phone: '13900001234');
+      expect(m.name, '王女士');
+
+      // 重复兑换同一激活码被拦截
+      expect(
+        () => saasRepo.redeemActivationCode(activationCode),
+        throwsA(isA<LedgerException>()),
+      );
+
+      // 4. 员工用手机号加入 -> 老板审批 -> 老板重置员工密码 -> 员工用临时密码登录并被要求强制改密
+      await saasRepo.signOut();
+      await saasRepo.signUpAsStaff(
+        email: '13733334444',
+        phone: '13733334444',
+        password: 'staffoldpwd',
+        joinCode: paidWs.joinCode,
+        displayName: '小李',
+      );
+      await saasRepo.signOut();
+      await saasRepo.signIn(email: '13811112222', password: 'oldpassword');
+      final staff = (await saasRepo.listStaff()).first;
+      await saasRepo.approveStaff(staff.id);
+      await saasRepo.ownerResetStaffPassword(
+        staffId: staff.id,
+        tempPassword: 'TempStaff88',
+      );
+
+      await saasRepo.signOut();
+      await saasRepo.signIn(email: '13733334444', password: 'TempStaff88');
+      expect((await saasRepo.getWorkspaceStatus()).mustChangePassword, isTrue);
+      await saasRepo.changeOwnPassword('StaffNewPwd99');
+      expect((await saasRepo.getWorkspaceStatus()).mustChangePassword, isFalse);
+
+      // 5. 老板忘记密码 -> 提交工单 -> 平台超管在后台一键重置老板密码 -> 老板用临时密码登录强制改密
+      await saasRepo.signOut();
+      await saasRepo.submitPasswordResetRequest(
+        phone: '13811112222',
+        realName: '张大老板',
+        shopName: '张记美发',
+        roleHint: 'owner',
+      );
+      await saasRepo.signIn(
+        email: 'admin@platform.com',
+        password: 'adminpassword',
+      );
+      final reqs = await saasRepo.adminListResetRequests();
+      expect(reqs.length, 1);
+      expect(reqs.first.matchedUserId, isNotNull);
+      await saasRepo.adminResetUserPassword(
+        targetUserId: reqs.first.matchedUserId!,
+        tempPassword: 'TempBoss66',
+        requestId: reqs.first.id,
+      );
+
+      await saasRepo.signOut();
+      await saasRepo.signIn(email: '13811112222', password: 'TempBoss66');
+      expect((await saasRepo.getWorkspaceStatus()).mustChangePassword, isTrue);
+      await saasRepo.changeOwnPassword('BossNewPwd99');
+      expect((await saasRepo.getWorkspaceStatus()).mustChangePassword, isFalse);
+    });
   });
 }

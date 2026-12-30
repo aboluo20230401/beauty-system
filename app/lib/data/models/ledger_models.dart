@@ -58,6 +58,43 @@ enum WorkspaceStatus {
   }
 }
 
+enum LicenseStatus {
+  pendingActivation('pending_activation', '待开通'),
+  active('active', '正式授权'),
+  expired('expired', '已到期'),
+  suspended('suspended', '已停用');
+
+  const LicenseStatus(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static LicenseStatus fromDb(String value) {
+    return LicenseStatus.values.firstWhere(
+      (e) => e.dbValue == value,
+      orElse: () => LicenseStatus.pendingActivation,
+    );
+  }
+}
+
+class PlatformPublicInfo {
+  const PlatformPublicInfo({
+    required this.supportWechat,
+    required this.pricingNotice,
+  });
+
+  final String supportWechat;
+  final String pricingNotice;
+
+  factory PlatformPublicInfo.fromMap(Map<String, dynamic> map) {
+    return PlatformPublicInfo(
+      supportWechat:
+          (map['support_wechat'] as String?) ?? '请联系平台客服开通授权或找回密码',
+      pricingNotice: (map['pricing_notice'] as String?) ??
+          '美业通正式版支持月卡/年卡/永久授权，联系平台客服微信转账后秒级开通或获取激活码。',
+    );
+  }
+}
+
 class WorkspaceContext {
   const WorkspaceContext({
     required this.status,
@@ -67,6 +104,14 @@ class WorkspaceContext {
     required this.joinCode,
     required this.staffMaxAmountCents,
     required this.pendingStaffCount,
+    this.isPlatformAdmin = false,
+    this.mustChangePassword = false,
+    this.licenseStatus = LicenseStatus.active,
+    this.licensePlan = 'lifetime',
+    this.licenseExpiresAt,
+    this.supportWechat = '',
+    this.pricingNotice = '',
+    this.pendingResetCount = 0,
   });
 
   final WorkspaceStatus status;
@@ -76,16 +121,36 @@ class WorkspaceContext {
   final String joinCode;
   final int staffMaxAmountCents;
   final int pendingStaffCount;
+  final bool isPlatformAdmin;
+  final bool mustChangePassword;
+  final LicenseStatus licenseStatus;
+  final String licensePlan;
+  final DateTime? licenseExpiresAt;
+  final String supportWechat;
+  final String pricingNotice;
+  final int pendingResetCount;
 
   bool get isOwner => status == WorkspaceStatus.owner;
   bool get isStaffActive => status == WorkspaceStatus.staffActive;
-  bool get canAccessShop => isOwner || isStaffActive;
+  bool get isLicensedActive => licenseStatus == LicenseStatus.active;
+
+  String get licensePlanLabel => switch (licensePlan) {
+        'monthly' => '月卡版',
+        'yearly' => '年卡版',
+        'lifetime' => '永久授权版',
+        'custom' => '定制期限版',
+        _ => '未开通',
+      };
 
   WorkspaceContext copyWith({
     String? shopName,
     String? joinCode,
     int? staffMaxAmountCents,
     int? pendingStaffCount,
+    bool? mustChangePassword,
+    LicenseStatus? licenseStatus,
+    String? licensePlan,
+    DateTime? licenseExpiresAt,
   }) {
     return WorkspaceContext(
       status: status,
@@ -95,6 +160,14 @@ class WorkspaceContext {
       joinCode: joinCode ?? this.joinCode,
       staffMaxAmountCents: staffMaxAmountCents ?? this.staffMaxAmountCents,
       pendingStaffCount: pendingStaffCount ?? this.pendingStaffCount,
+      isPlatformAdmin: isPlatformAdmin,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+      licenseStatus: licenseStatus ?? this.licenseStatus,
+      licensePlan: licensePlan ?? this.licensePlan,
+      licenseExpiresAt: licenseExpiresAt ?? this.licenseExpiresAt,
+      supportWechat: supportWechat,
+      pricingNotice: pricingNotice,
+      pendingResetCount: pendingResetCount,
     );
   }
 
@@ -108,6 +181,18 @@ class WorkspaceContext {
       staffMaxAmountCents:
           ((map['staff_max_amount_cents'] as num?) ?? 0).toInt(),
       pendingStaffCount: ((map['pending_staff_count'] as num?) ?? 0).toInt(),
+      isPlatformAdmin: (map['is_platform_admin'] as bool?) ?? false,
+      mustChangePassword: (map['must_change_password'] as bool?) ?? false,
+      licenseStatus: LicenseStatus.fromDb(
+        (map['license_status'] as String?) ?? 'pending_activation',
+      ),
+      licensePlan: (map['license_plan'] as String?) ?? 'unpaid',
+      licenseExpiresAt: map['license_expires_at'] != null
+          ? DateTime.parse(map['license_expires_at'] as String)
+          : null,
+      supportWechat: (map['support_wechat'] as String?) ?? '',
+      pricingNotice: (map['pricing_notice'] as String?) ?? '',
+      pendingResetCount: ((map['pending_reset_count'] as num?) ?? 0).toInt(),
     );
   }
 }
@@ -137,6 +222,7 @@ class StaffMember {
     required this.displayName,
     required this.status,
     required this.createdAt,
+    this.phone = '',
     this.approvedAt,
     this.removedAt,
   });
@@ -144,6 +230,7 @@ class StaffMember {
   final String id;
   final String userId;
   final String email;
+  final String phone;
   final String displayName;
   final StaffMemberStatus status;
   final DateTime createdAt;
@@ -159,6 +246,7 @@ class StaffMember {
       id: id,
       userId: userId,
       email: email,
+      phone: phone,
       displayName: displayName,
       status: status ?? this.status,
       createdAt: createdAt,
@@ -172,6 +260,7 @@ class StaffMember {
       id: map['id'] as String,
       userId: (map['user_id'] as String?) ?? '',
       email: (map['email'] as String?) ?? '',
+      phone: (map['phone'] as String?) ?? '',
       displayName: (map['display_name'] as String?) ?? '',
       status: StaffMemberStatus.fromDb((map['status'] as String?) ?? 'removed'),
       createdAt: DateTime.parse(map['created_at'] as String),
@@ -180,6 +269,185 @@ class StaffMember {
           : null,
       removedAt: map['removed_at'] != null
           ? DateTime.parse(map['removed_at'] as String)
+          : null,
+    );
+  }
+}
+
+class AdminShopItem {
+  const AdminShopItem({
+    required this.ownerId,
+    required this.shopName,
+    required this.ownerName,
+    required this.ownerPhone,
+    required this.ownerEmail,
+    required this.licenseStatus,
+    required this.licensePlan,
+    required this.staffCount,
+    required this.memberCount,
+    required this.createdAt,
+    this.licenseExpiresAt,
+  });
+
+  final String ownerId;
+  final String shopName;
+  final String ownerName;
+  final String ownerPhone;
+  final String ownerEmail;
+  final LicenseStatus licenseStatus;
+  final String licensePlan;
+  final DateTime? licenseExpiresAt;
+  final int staffCount;
+  final int memberCount;
+  final DateTime createdAt;
+
+  factory AdminShopItem.fromMap(Map<String, dynamic> map) {
+    return AdminShopItem(
+      ownerId: map['owner_id'] as String,
+      shopName: (map['shop_name'] as String?) ?? '',
+      ownerName: (map['owner_name'] as String?) ?? '',
+      ownerPhone: (map['owner_phone'] as String?) ?? '',
+      ownerEmail: (map['owner_email'] as String?) ?? '',
+      licenseStatus: LicenseStatus.fromDb(
+          (map['license_status'] as String?) ?? 'pending_activation'),
+      licensePlan: (map['license_plan'] as String?) ?? 'unpaid',
+      licenseExpiresAt: map['license_expires_at'] != null
+          ? DateTime.parse(map['license_expires_at'] as String)
+          : null,
+      staffCount: ((map['staff_count'] as num?) ?? 0).toInt(),
+      memberCount: ((map['member_count'] as num?) ?? 0).toInt(),
+      createdAt: DateTime.parse(map['created_at'] as String),
+    );
+  }
+}
+
+class AdminUserItem {
+  const AdminUserItem({
+    required this.userId,
+    required this.realName,
+    required this.phone,
+    required this.email,
+    required this.role,
+    required this.shopName,
+    required this.mustChangePassword,
+    required this.createdAt,
+  });
+
+  final String userId;
+  final String realName;
+  final String phone;
+  final String email;
+  final String role;
+  final String shopName;
+  final bool mustChangePassword;
+  final DateTime createdAt;
+
+  String get roleLabel => switch (role) {
+        'owner' => '老板',
+        'staff' => '员工',
+        _ => '用户',
+      };
+
+  factory AdminUserItem.fromMap(Map<String, dynamic> map) {
+    return AdminUserItem(
+      userId: map['user_id'] as String,
+      realName: (map['real_name'] as String?) ?? '',
+      phone: (map['phone'] as String?) ?? '',
+      email: (map['email'] as String?) ?? '',
+      role: (map['role'] as String?) ?? 'user',
+      shopName: (map['shop_name'] as String?) ?? '',
+      mustChangePassword: (map['must_change_password'] as bool?) ?? false,
+      createdAt: DateTime.parse(map['created_at'] as String),
+    );
+  }
+}
+
+class ActivationCodeItem {
+  const ActivationCodeItem({
+    required this.code,
+    required this.planType,
+    required this.durationDays,
+    required this.note,
+    required this.usedShopName,
+    required this.createdAt,
+    this.usedAt,
+  });
+
+  final String code;
+  final String planType;
+  final int durationDays;
+  final String note;
+  final String usedShopName;
+  final DateTime? usedAt;
+  final DateTime createdAt;
+
+  bool get isUsed => usedAt != null;
+
+  String get planLabel => switch (planType) {
+        'monthly' => '月卡 (31天)',
+        'yearly' => '年卡 (366天)',
+        'lifetime' => '永久授权',
+        _ => planType,
+      };
+
+  factory ActivationCodeItem.fromMap(Map<String, dynamic> map) {
+    return ActivationCodeItem(
+      code: map['code'] as String,
+      planType: (map['plan_type'] as String?) ?? 'yearly',
+      durationDays: ((map['duration_days'] as num?) ?? 0).toInt(),
+      note: (map['note'] as String?) ?? '',
+      usedShopName: (map['used_shop_name'] as String?) ?? '',
+      usedAt: map['used_at'] != null
+          ? DateTime.parse(map['used_at'] as String)
+          : null,
+      createdAt: DateTime.parse(map['created_at'] as String),
+    );
+  }
+}
+
+class PasswordResetRequestItem {
+  const PasswordResetRequestItem({
+    required this.id,
+    required this.phone,
+    required this.realName,
+    required this.shopName,
+    required this.roleHint,
+    required this.status,
+    required this.matchedRealName,
+    required this.matchedShopName,
+    required this.createdAt,
+    this.matchedUserId,
+    this.resolvedAt,
+  });
+
+  final String id;
+  final String phone;
+  final String realName;
+  final String shopName;
+  final String roleHint;
+  final String status;
+  final String? matchedUserId;
+  final String matchedRealName;
+  final String matchedShopName;
+  final DateTime createdAt;
+  final DateTime? resolvedAt;
+
+  bool get isPending => status == 'pending';
+
+  factory PasswordResetRequestItem.fromMap(Map<String, dynamic> map) {
+    return PasswordResetRequestItem(
+      id: map['id'] as String,
+      phone: (map['phone'] as String?) ?? '',
+      realName: (map['real_name'] as String?) ?? '',
+      shopName: (map['shop_name'] as String?) ?? '',
+      roleHint: (map['role_hint'] as String?) ?? 'owner',
+      status: (map['status'] as String?) ?? 'pending',
+      matchedUserId: map['matched_user_id'] as String?,
+      matchedRealName: (map['matched_real_name'] as String?) ?? '',
+      matchedShopName: (map['matched_shop_name'] as String?) ?? '',
+      createdAt: DateTime.parse(map['created_at'] as String),
+      resolvedAt: map['resolved_at'] != null
+          ? DateTime.parse(map['resolved_at'] as String)
           : null,
     );
   }

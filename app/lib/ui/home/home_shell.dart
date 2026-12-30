@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../config/app_config.dart';
@@ -5,6 +7,7 @@ import '../../core/app_theme.dart';
 import '../../core/money_format.dart';
 import '../../data/ledger_repository.dart';
 import '../../data/models/ledger_models.dart';
+import '../admin/platform_admin_page.dart';
 import '../cashier/cashier_tab.dart';
 import '../ledger/ledger_tab.dart';
 import '../members/members_tab.dart';
@@ -46,7 +49,6 @@ class _HomeShellState extends State<HomeShell> {
     });
     try {
       var ctx = await widget.repository.getWorkspaceStatus();
-      // 兼容首次登录但未初始化门店的老板老账号（未申请任何员工关系时自动初始化专属门店）
       if (ctx.status == WorkspaceStatus.unassigned) {
         await widget.repository.getOrCreateShopProfile(
           defaultName: AppConfig.shopName,
@@ -90,6 +92,15 @@ class _HomeShellState extends State<HomeShell> {
     setState(() => _refreshSignal++);
   }
 
+  Future<void> _openPlatformAdmin() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlatformAdminPage(repository: widget.repository),
+      ),
+    );
+    if (mounted) await _loadWorkspace();
+  }
+
   Future<void> _openStaffManagement() async {
     final ctx = _workspace;
     if (ctx == null || !ctx.isOwner) return;
@@ -101,7 +112,43 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
     );
-    if (mounted) {
+    if (mounted) await _loadWorkspace();
+  }
+
+  Future<void> _openRedeemDialog() async {
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _RedeemCodeSheet(repository: widget.repository),
+    );
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('激活码兑换成功，正式授权已生效！')),
+      );
+      await _loadWorkspace();
+    }
+  }
+
+  Future<void> _openChangePassword() async {
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _ChangePasswordSheet(repository: widget.repository),
+    );
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('登录密码已更新')),
+      );
       await _loadWorkspace();
     }
   }
@@ -109,7 +156,7 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _openShopSettings() async {
     final ctx = _workspace;
     if (ctx == null) return;
-    final newName = await showModalBottomSheet<String>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -123,12 +170,17 @@ class _HomeShellState extends State<HomeShell> {
         workspace: ctx,
       ),
     );
-    if (newName != null && mounted) {
+    if (!mounted || action == null) return;
+    if (action == '__change_password__') {
+      await _openChangePassword();
+    } else if (action == '__redeem_code__') {
+      await _openRedeemDialog();
+    } else {
       setState(() {
-        _workspace = _workspace?.copyWith(shopName: newName);
+        _workspace = _workspace?.copyWith(shopName: action);
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('门店名称已更新为「$newName」')),
+        SnackBar(content: Text('门店名称已更新为「$action」')),
       );
     }
   }
@@ -141,7 +193,7 @@ class _HomeShellState extends State<HomeShell> {
         content: Text(
           widget.session.isDemo
               ? '确认退出演示模式返回登录页？'
-              : '当前账号：${widget.session.email}\n退出后可切换老板或员工账号登录。',
+              : '当前账号：${AppConfig.formatAccountDisplay(widget.session.email)}\n退出后可切换其他账号登录。',
         ),
         actions: [
           TextButton(
@@ -191,11 +243,37 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     final ctx = _workspace!;
+
+    // 1. 后台重置临时密码后，强制修改为新密码
+    if (ctx.mustChangePassword) {
+      return _ForceChangePasswordScreen(
+        repository: widget.repository,
+        accountLabel: AppConfig.formatAccountDisplay(widget.session.email),
+        onChanged: _loadWorkspace,
+        onSignOut: () => _forceKickOut(null),
+      );
+    }
+
+    // 2. 员工待老板审核通过
     if (ctx.status == WorkspaceStatus.staffPending) {
       return _PendingApprovalScreen(
         shopName: ctx.shopName,
         displayName: ctx.displayName,
-        email: widget.session.email,
+        account: AppConfig.formatAccountDisplay(widget.session.email),
+        refreshing: _loadingCtx,
+        onRefresh: _loadWorkspace,
+        onSignOut: () => _forceKickOut(null),
+      );
+    }
+
+    // 3. 收费拦截：新注册未开通或已停用门店（绝不放行写操作；若为超管可始终进入平台后台）
+    if (!ctx.isPlatformAdmin &&
+        (ctx.licenseStatus == LicenseStatus.pendingActivation ||
+            ctx.licenseStatus == LicenseStatus.suspended)) {
+      return _LicenseActivationScreen(
+        repository: widget.repository,
+        workspace: ctx,
+        account: AppConfig.formatAccountDisplay(widget.session.email),
         refreshing: _loadingCtx,
         onRefresh: _loadWorkspace,
         onSignOut: () => _forceKickOut(null),
@@ -211,6 +289,19 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Text(titles[_tabIndex]),
         actions: [
+          if (ctx.isPlatformAdmin)
+            IconButton(
+              tooltip: '平台超管后台',
+              onPressed: _openPlatformAdmin,
+              icon: Badge(
+                isLabelVisible: ctx.pendingResetCount > 0,
+                label: Text('${ctx.pendingResetCount}'),
+                child: const Icon(
+                  Icons.admin_panel_settings_outlined,
+                  color: AppTheme.primary,
+                ),
+              ),
+            ),
           if (isOwner)
             IconButton(
               tooltip: '员工管理与防作恶',
@@ -222,7 +313,7 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
           IconButton(
-            tooltip: isOwner ? '门店与账号设置' : '账号信息',
+            tooltip: isOwner ? '门店与账号设置' : '账号设置',
             onPressed: _openShopSettings,
             icon: const Icon(Icons.storefront_outlined),
           ),
@@ -257,6 +348,34 @@ class _HomeShellState extends State<HomeShell> {
                       ),
                     ),
                   ),
+                ],
+              ),
+            ),
+          if (ctx.licenseStatus == LicenseStatus.expired)
+            Container(
+              width: double.infinity,
+              color: AppTheme.dangerSoft,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_clock_outlined,
+                      size: 18, color: AppTheme.danger),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '授权已到期（只读模式：可查账与导出 CSV，续费后恢复收银）',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.danger,
+                      ),
+                    ),
+                  ),
+                  if (isOwner)
+                    TextButton(
+                      onPressed: _openRedeemDialog,
+                      child: const Text('输激活码'),
+                    ),
                 ],
               ),
             ),
@@ -347,11 +466,349 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
+class _ForceChangePasswordScreen extends StatefulWidget {
+  const _ForceChangePasswordScreen({
+    required this.repository,
+    required this.accountLabel,
+    required this.onChanged,
+    required this.onSignOut,
+  });
+
+  final LedgerRepository repository;
+  final String accountLabel;
+  final VoidCallback onChanged;
+  final VoidCallback onSignOut;
+
+  @override
+  State<_ForceChangePasswordScreen> createState() =>
+      _ForceChangePasswordScreenState();
+}
+
+class _ForceChangePasswordScreenState
+    extends State<_ForceChangePasswordScreen> {
+  final _pwdCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _pwdCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_pwdCtrl.text.length < 6) {
+      setState(() => _error = '新密码长度至少 6 位');
+      return;
+    }
+    if (_pwdCtrl.text != _confirmCtrl.text) {
+      setState(() => _error = '两次输入的密码不一致');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.changeOwnPassword(_pwdCtrl.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('新密码已生效，欢迎回来！')),
+      );
+      widget.onChanged();
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = '修改密码失败：$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Icon(Icons.lock_reset_rounded,
+                          size: 52, color: AppTheme.primary),
+                      const SizedBox(height: 12),
+                      const Text(
+                        '请设置您的新密码',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 22, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '账号 ${widget.accountLabel} 刚由管理员重置过临时密码，为保障账本安全，请立即修改为您本人记住的新密码。',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 13.5, color: AppTheme.inkMuted),
+                      ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _pwdCtrl,
+                        enabled: !_saving,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: '新密码（至少 6 位）',
+                          prefixIcon: Icon(Icons.lock_outline),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _confirmCtrl,
+                        enabled: !_saving,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: '再次确认新密码',
+                          prefixIcon: Icon(Icons.lock_outline),
+                        ),
+                      ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 10),
+                        Text(_error!,
+                            style: const TextStyle(color: AppTheme.danger)),
+                      ],
+                      const SizedBox(height: 18),
+                      FilledButton(
+                        onPressed: _saving ? null : _submit,
+                        child: Text(_saving ? '保存中...' : '确认修改并进入账本'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: _saving ? null : widget.onSignOut,
+                        child: const Text('退出登录'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LicenseActivationScreen extends StatefulWidget {
+  const _LicenseActivationScreen({
+    required this.repository,
+    required this.workspace,
+    required this.account,
+    required this.refreshing,
+    required this.onRefresh,
+    required this.onSignOut,
+  });
+
+  final LedgerRepository repository;
+  final WorkspaceContext workspace;
+  final String account;
+  final bool refreshing;
+  final VoidCallback onRefresh;
+  final VoidCallback onSignOut;
+
+  @override
+  State<_LicenseActivationScreen> createState() =>
+      _LicenseActivationScreenState();
+}
+
+class _LicenseActivationScreenState extends State<_LicenseActivationScreen> {
+  final _codeCtrl = TextEditingController();
+  bool _redeeming = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _redeem() async {
+    final code = _codeCtrl.text.trim();
+    if (code.isEmpty) {
+      setState(() => _error = '请输入激活码（例如 MYT-XXXX-XXXX）');
+      return;
+    }
+    setState(() {
+      _redeeming = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.redeemActivationCode(code);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('激活成功，正在进入专属门店账本！')),
+      );
+      widget.onRefresh();
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _redeeming = false;
+        _error = e.message;
+      });
+    } finally {
+      if (mounted) setState(() => _redeeming = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = widget.workspace;
+    final isSuspended = ws.licenseStatus == LicenseStatus.suspended;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 430),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Icon(
+                        isSuspended
+                            ? Icons.block_rounded
+                            : Icons.verified_user_outlined,
+                        size: 54,
+                        color: isSuspended ? AppTheme.danger : AppTheme.amber,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        isSuspended ? '门店授权已停用' : '门店待开通正式授权',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 22, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '门店：${ws.shopName} · 账号：${widget.account}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 13.5, color: AppTheme.inkMuted),
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppTheme.canvas,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              ws.pricingNotice.isEmpty
+                                  ? '请联系平台客服开通正式授权，开通后立即可用。'
+                                  : ws.pricingNotice,
+                              style: const TextStyle(fontSize: 13, height: 1.5),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '客服：${ws.supportWechat}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.primary,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: ws.supportWechat),
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('已复制客服联系方式')),
+                                    );
+                                  },
+                                  child: const Text('复制'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (ws.isOwner && !isSuspended) ...[
+                        const SizedBox(height: 16),
+                        TextField(
+                          controller: _codeCtrl,
+                          enabled: !_redeeming,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: const InputDecoration(
+                            labelText: '已有激活码？输入立即开通',
+                            hintText: 'MYT-XXXX-XXXX',
+                            prefixIcon:
+                                Icon(Icons.confirmation_number_outlined),
+                          ),
+                        ),
+                        if (_error != null) ...[
+                          const SizedBox(height: 8),
+                          Text(_error!,
+                              style: const TextStyle(color: AppTheme.danger)),
+                        ],
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: _redeeming ? null : _redeem,
+                          child: Text(_redeeming ? '正在校验...' : '兑换激活码开通'),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: widget.refreshing ? null : widget.onRefresh,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('客服已开通？点此刷新状态'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: widget.onSignOut,
+                        child: const Text('退出登录'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PendingApprovalScreen extends StatelessWidget {
   const _PendingApprovalScreen({
     required this.shopName,
     required this.displayName,
-    required this.email,
+    required this.account,
     required this.refreshing,
     required this.onRefresh,
     required this.onSignOut,
@@ -359,7 +816,7 @@ class _PendingApprovalScreen extends StatelessWidget {
 
   final String shopName;
   final String displayName;
-  final String email;
+  final String account;
   final bool refreshing;
   final VoidCallback onRefresh;
   final VoidCallback onSignOut;
@@ -396,7 +853,7 @@ class _PendingApprovalScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        '已向「$shopName」提交员工入店申请（姓名：$displayName，账号：$email）。\n请通知老板打开 App 右上角「员工管理」点击通过。',
+                        '已向「$shopName」提交员工入店申请（姓名：$displayName，账号：$account）。\n请通知老板打开 App 右上角「员工管理」点击通过。',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontSize: 14,
@@ -431,6 +888,170 @@ class _PendingApprovalScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _RedeemCodeSheet extends StatefulWidget {
+  const _RedeemCodeSheet({required this.repository});
+  final LedgerRepository repository;
+
+  @override
+  State<_RedeemCodeSheet> createState() => _RedeemCodeSheetState();
+}
+
+class _RedeemCodeSheetState extends State<_RedeemCodeSheet> {
+  final _ctrl = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.redeemActivationCode(_ctrl.text.trim());
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, inset + 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            '兑换激活码续费',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            enabled: !_submitting,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(
+              labelText: '输入激活码',
+              hintText: 'MYT-XXXX-XXXX',
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: const TextStyle(color: AppTheme.danger)),
+          ],
+          const SizedBox(height: 14),
+          FilledButton(
+            onPressed: _submitting ? null : _submit,
+            child: Text(_submitting ? '正在兑换...' : '立即兑换'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChangePasswordSheet extends StatefulWidget {
+  const _ChangePasswordSheet({required this.repository});
+  final LedgerRepository repository;
+
+  @override
+  State<_ChangePasswordSheet> createState() => _ChangePasswordSheetState();
+}
+
+class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
+  final _pwdCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _pwdCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_pwdCtrl.text.length < 6) {
+      setState(() => _error = '新密码长度至少 6 位');
+      return;
+    }
+    if (_pwdCtrl.text != _confirmCtrl.text) {
+      setState(() => _error = '两次输入的密码不一致');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.changeOwnPassword(_pwdCtrl.text);
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, inset + 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            '修改登录密码',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _pwdCtrl,
+            enabled: !_saving,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: '新密码（至少 6 位）'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _confirmCtrl,
+            enabled: !_saving,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: '再次确认新密码'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: const TextStyle(color: AppTheme.danger)),
+          ],
+          const SizedBox(height: 14),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: Text(_saving ? '保存中...' : '确认修改密码'),
+          ),
+        ],
       ),
     );
   }
@@ -500,7 +1121,14 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final inset = MediaQuery.of(context).viewInsets.bottom;
-    final isOwner = widget.workspace.isOwner;
+    final ws = widget.workspace;
+    final isOwner = ws.isOwner;
+    final expiryStr = ws.licensePlan == 'lifetime'
+        ? '永久有效'
+        : (ws.licenseExpiresAt != null
+            ? '有效期至 ${DateFormat('yyyy-MM-dd').format(ws.licenseExpiresAt!.toLocal())}'
+            : ws.licenseStatus.label);
+
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 18, 20, inset + 24),
       child: SingleChildScrollView(
@@ -540,7 +1168,7 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '当前角色：${isOwner ? '门店老板（全部权限）' : '在职员工（${widget.workspace.displayName}）'}',
+                    '当前角色：${ws.isPlatformAdmin ? '平台超级管理员 + 门店老板' : (isOwner ? '门店老板（${ws.displayName}）' : '在职员工（${ws.displayName}）')}',
                     style: const TextStyle(
                       fontSize: 14.5,
                       fontWeight: FontWeight.w700,
@@ -548,7 +1176,7 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '登录邮箱：${widget.session.email}',
+                    '登录账号：${AppConfig.formatAccountDisplay(widget.session.email)}',
                     style: const TextStyle(
                       fontSize: 13,
                       color: AppTheme.inkMuted,
@@ -556,12 +1184,11 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    isOwner
-                        ? '门店邀请码：${widget.workspace.joinCode} · 员工单笔上限：${widget.workspace.staffMaxAmountCents == 0 ? '不限' : MoneyFormat.formatCents(widget.workspace.staffMaxAmountCents)}'
-                        : '所属门店：${widget.workspace.shopName}',
+                    '授权状态：${ws.licensePlanLabel}（$expiryStr）',
                     style: const TextStyle(
                       fontSize: 12.5,
-                      color: AppTheme.inkMuted,
+                      color: AppTheme.primary,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
@@ -574,28 +1201,35 @@ class _ShopSettingsSheetState extends State<_ShopSettingsSheet> {
                 enabled: !_saving,
                 decoration: const InputDecoration(
                   labelText: '门店显示名称',
-                  hintText: '例如：阿杰造型工作室',
+                  hintText: '例如：星辰造型',
                 ),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 10),
                 Text(_error!, style: const TextStyle(color: AppTheme.danger)),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               FilledButton(
                 onPressed: _saving ? null : _save,
-                child: _saving
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('保存门店名称'),
+                child: Text(_saving ? '保存中...' : '保存门店名称'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () => Navigator.of(context).pop('__redeem_code__'),
+                icon: const Icon(Icons.confirmation_number_outlined, size: 18),
+                label: const Text('输入激活码续费 / 升级'),
               ),
             ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _saving
+                  ? null
+                  : () => Navigator.of(context).pop('__change_password__'),
+              icon: const Icon(Icons.lock_outline, size: 18),
+              label: const Text('修改登录密码'),
+            ),
           ],
         ),
       ),

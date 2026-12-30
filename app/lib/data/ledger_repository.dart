@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../config/app_config.dart';
 import '../core/phone_mask.dart';
 import 'models/ledger_models.dart';
 
@@ -10,30 +11,48 @@ abstract class LedgerRepository {
   bool get isDemoMode;
   StaffSession? get currentSession;
 
+  Future<PlatformPublicInfo> getPlatformPublicInfo();
+
+  /// 支持 11 位手机号登录，并向下兼容历史邮箱账号
   Future<StaffSession> signIn({
     required String email,
     required String password,
   });
 
+  /// 老板开店注册（真实姓名 + 手机号 + 密码）
   Future<StaffSession> signUp({
     required String email,
     required String password,
     String shopName = '我的美业门店',
+    String realName = '',
+    String phone = '',
   });
 
+  /// 员工加入注册（6位邀请码 + 真实姓名 + 手机号 + 密码）
   Future<StaffSession> signUpAsStaff({
     required String email,
     required String password,
     required String joinCode,
     required String displayName,
+    String phone = '',
   });
 
   Future<void> requestJoinShop({
     required String joinCode,
     required String displayName,
+    String phone = '',
   });
 
   Future<void> signOut();
+
+  Future<void> changeOwnPassword(String newPassword);
+
+  Future<void> submitPasswordResetRequest({
+    required String phone,
+    required String realName,
+    String shopName = '',
+    String roleHint = 'owner',
+  });
 
   Future<WorkspaceContext> getWorkspaceStatus();
 
@@ -50,12 +69,54 @@ abstract class LedgerRepository {
 
   Future<ShopProfile> rotateJoinCode();
 
+  Future<void> redeemActivationCode(String code);
+
   Future<List<StaffMember>> listStaff();
 
   Future<StaffMember> approveStaff(String staffId);
 
   Future<StaffMember> removeStaff(String staffId);
 
+  Future<void> ownerResetStaffPassword({
+    required String staffId,
+    required String tempPassword,
+  });
+
+  // 平台超级管理员后台接口
+  Future<List<AdminShopItem>> adminListShops({String query = ''});
+
+  Future<void> adminGrantLicense({
+    required String shopOwnerId,
+    required String action,
+    int days = 31,
+  });
+
+  Future<List<ActivationCodeItem>> adminGenerateCodes({
+    required String planType,
+    int count = 1,
+    String note = '',
+  });
+
+  Future<List<ActivationCodeItem>> adminListCodes({int limit = 50});
+
+  Future<List<AdminUserItem>> adminSearchUsers({String query = ''});
+
+  Future<List<PasswordResetRequestItem>> adminListResetRequests();
+
+  Future<void> adminResetUserPassword({
+    required String targetUserId,
+    required String tempPassword,
+    String? requestId,
+  });
+
+  Future<void> adminRejectResetRequest(String requestId);
+
+  Future<PlatformPublicInfo> adminUpdatePlatformConfig({
+    required String supportWechat,
+    required String pricingNotice,
+  });
+
+  // 业务账本接口
   Future<List<Member>> searchMembers(String query);
 
   Future<List<Member>> listAllMembers();
@@ -97,7 +158,7 @@ abstract class LedgerRepository {
   Future<List<LedgerEntry>> listAllLedgerEntries();
 }
 
-/// 正式 Supabase 实现（多老板强隔离 + 员工审批/秒级移除 + 数据库级防作恶护栏）
+/// 正式 Supabase 实现（美业通 v2.0 商业版）
 class SupabaseLedgerRepository implements LedgerRepository {
   SupabaseLedgerRepository(this._client);
 
@@ -126,23 +187,35 @@ class SupabaseLedgerRepository implements LedgerRepository {
     if (err is AuthException) {
       final lower = err.message.toLowerCase();
       if (lower.contains('invalid login credentials')) {
-        throw const LedgerException('邮箱或密码不正确，请核对后重试');
+        throw const LedgerException('账号或密码不正确，请核对后重试');
       }
       if (lower.contains('already registered') ||
           lower.contains('user already exists')) {
-        throw const LedgerException('该邮箱已注册，请切换到「账号登录」直接登录');
+        throw const LedgerException('该手机号/账号已注册，请直接登录或点忘记密码');
       }
       if (lower.contains('email not confirmed')) {
-        throw const LedgerException('邮箱尚未完成验证，请在收件箱点击验证链接');
+        throw const LedgerException('账号尚未完成验证，请联系平台客服');
       }
       if (lower.contains('password should be at least')) {
         throw const LedgerException('密码长度不足，请至少输入 6 位密码');
+      }
+      if (lower.contains('new password should be different')) {
+        throw const LedgerException('新密码不能与原密码相同，请更换其他密码');
       }
       throw LedgerException(err.message);
     }
     if (err is PostgrestException) {
       if (err.message.contains('STAFF_REMOVED')) {
         throw const StaffRemovedException();
+      }
+      if (err.message.contains('LICENSE_UNACTIVATED')) {
+        throw const LedgerException('门店尚未开通正式授权，请先输入激活码或联系平台客服开通');
+      }
+      if (err.message.contains('LICENSE_EXPIRED')) {
+        throw const LedgerException('门店授权已到期，历史账本仍可查看和导出，续费后恢复记账');
+      }
+      if (err.message.contains('LICENSE_SUSPENDED')) {
+        throw const LedgerException('门店授权已停用，请联系平台客服处理');
       }
       if (err.code == '23505') {
         if (err.message.contains('phone')) {
@@ -156,13 +229,29 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<PlatformPublicInfo> getPlatformPublicInfo() async {
+    try {
+      final data = await _client.rpc('beauty_get_platform_public_info');
+      return PlatformPublicInfo.fromMap(
+        Map<String, dynamic>.from(data as Map),
+      );
+    } catch (_) {
+      return const PlatformPublicInfo(
+        supportWechat: '请联系平台客服微信开通授权或找回密码',
+        pricingNotice: '美业通正式版支持月卡/年卡/永久授权，联系平台客服开通或输入激活码即可使用。',
+      );
+    }
+  }
+
+  @override
   Future<StaffSession> signIn({
     required String email,
     required String password,
   }) async {
     try {
+      final authEmail = AppConfig.accountToAuthEmail(email);
       final res = await _client.auth.signInWithPassword(
-        email: email.trim(),
+        email: authEmail,
         password: password,
       );
       final user = res.user;
@@ -171,7 +260,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
       }
       return StaffSession(
         userId: user.id,
-        email: user.email ?? email.trim(),
+        email: user.email ?? authEmail,
         isDemo: false,
       );
     } catch (e) {
@@ -184,26 +273,35 @@ class SupabaseLedgerRepository implements LedgerRepository {
     required String email,
     required String password,
     String shopName = '我的美业门店',
+    String realName = '',
+    String phone = '',
   }) async {
     try {
+      final effectivePhone = phone.trim().isNotEmpty
+          ? phone.trim()
+          : (email.contains('@') ? '' : email.trim());
+      final authEmail = AppConfig.accountToAuthEmail(
+        effectivePhone.isNotEmpty ? effectivePhone : email,
+      );
       final res = await _client.auth.signUp(
-        email: email.trim(),
+        email: authEmail,
         password: password,
       );
       final user = res.user;
-      if (user == null) {
-        throw const LedgerException('注册未返回账号信息，请重试');
+      if (user == null || res.session == null) {
+        throw const LedgerException('注册未返回有效会话，请稍后重试');
       }
-      if (res.session == null) {
-        throw const LedgerException('账号已注册，请先前往邮箱确认验证链接后再登录');
-      }
-      final trimmedShop = shopName.trim();
-      await getOrCreateShopProfile(
-        defaultName: trimmedShop.isEmpty ? '我的美业门店' : trimmedShop,
+      await _client.rpc(
+        'beauty_create_owner_shop',
+        params: {
+          'p_shop_name': shopName.trim().isEmpty ? '我的美业门店' : shopName.trim(),
+          'p_owner_name': realName.trim(),
+          'p_owner_phone': effectivePhone,
+        },
       );
       return StaffSession(
         userId: user.id,
-        email: user.email ?? email.trim(),
+        email: user.email ?? authEmail,
         isDemo: false,
       );
     } catch (e) {
@@ -217,12 +315,19 @@ class SupabaseLedgerRepository implements LedgerRepository {
     required String password,
     required String joinCode,
     required String displayName,
+    String phone = '',
   }) async {
     try {
+      final effectivePhone = phone.trim().isNotEmpty
+          ? phone.trim()
+          : (email.contains('@') ? '' : email.trim());
+      final authEmail = AppConfig.accountToAuthEmail(
+        effectivePhone.isNotEmpty ? effectivePhone : email,
+      );
       AuthResponse res;
       try {
         res = await _client.auth.signUp(
-          email: email.trim(),
+          email: authEmail,
           password: password,
         );
       } on AuthException catch (e) {
@@ -230,7 +335,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
         if (lower.contains('already registered') ||
             lower.contains('user already exists')) {
           res = await _client.auth.signInWithPassword(
-            email: email.trim(),
+            email: authEmail,
             password: password,
           );
         } else {
@@ -242,14 +347,18 @@ class SupabaseLedgerRepository implements LedgerRepository {
         throw const LedgerException('员工账号未完成登录态建立，请稍后重试');
       }
       try {
-        await requestJoinShop(joinCode: joinCode, displayName: displayName);
+        await requestJoinShop(
+          joinCode: joinCode,
+          displayName: displayName,
+          phone: effectivePhone,
+        );
       } catch (e) {
         await _client.auth.signOut();
         rethrow;
       }
       return StaffSession(
         userId: user.id,
-        email: user.email ?? email.trim(),
+        email: user.email ?? authEmail,
         isDemo: false,
       );
     } catch (e) {
@@ -261,6 +370,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
   Future<void> requestJoinShop({
     required String joinCode,
     required String displayName,
+    String phone = '',
   }) async {
     try {
       await _client.rpc(
@@ -268,6 +378,7 @@ class SupabaseLedgerRepository implements LedgerRepository {
         params: {
           'p_join_code': joinCode.trim().toUpperCase(),
           'p_display_name': displayName.trim(),
+          'p_phone': phone.trim(),
         },
       );
     } catch (e) {
@@ -278,6 +389,41 @@ class SupabaseLedgerRepository implements LedgerRepository {
   @override
   Future<void> signOut() async {
     await _client.auth.signOut();
+  }
+
+  @override
+  Future<void> changeOwnPassword(String newPassword) async {
+    try {
+      if (newPassword.length < 6) {
+        throw const LedgerException('新密码长度至少 6 位');
+      }
+      await _client.auth.updateUser(UserAttributes(password: newPassword));
+      await _client.rpc('beauty_clear_must_change_password');
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<void> submitPasswordResetRequest({
+    required String phone,
+    required String realName,
+    String shopName = '',
+    String roleHint = 'owner',
+  }) async {
+    try {
+      await _client.rpc(
+        'beauty_submit_password_reset_request',
+        params: {
+          'p_phone': phone.trim(),
+          'p_real_name': realName.trim(),
+          'p_shop_name': shopName.trim(),
+          'p_role_hint': roleHint,
+        },
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
   }
 
   @override
@@ -348,6 +494,18 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<void> redeemActivationCode(String code) async {
+    try {
+      await _client.rpc(
+        'beauty_redeem_activation_code',
+        params: {'p_code': code.trim().toUpperCase()},
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
   Future<List<StaffMember>> listStaff() async {
     try {
       final data = await _client.rpc('beauty_list_staff');
@@ -379,6 +537,172 @@ class SupabaseLedgerRepository implements LedgerRepository {
         params: {'p_staff_id': staffId},
       );
       return StaffMember.fromMap(Map<String, dynamic>.from(data as Map));
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<void> ownerResetStaffPassword({
+    required String staffId,
+    required String tempPassword,
+  }) async {
+    try {
+      await _client.rpc(
+        'beauty_owner_reset_staff_password',
+        params: {
+          'p_staff_id': staffId,
+          'p_temp_password': tempPassword,
+        },
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<List<AdminShopItem>> adminListShops({String query = ''}) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_admin_list_shops',
+        params: {'p_query': query.trim()},
+      );
+      final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
+      return rows.map(AdminShopItem.fromMap).toList();
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<void> adminGrantLicense({
+    required String shopOwnerId,
+    required String action,
+    int days = 31,
+  }) async {
+    try {
+      await _client.rpc(
+        'beauty_admin_grant_license',
+        params: {
+          'p_shop_owner_id': shopOwnerId,
+          'p_action': action,
+          'p_days': days,
+        },
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<List<ActivationCodeItem>> adminGenerateCodes({
+    required String planType,
+    int count = 1,
+    String note = '',
+  }) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_admin_generate_codes',
+        params: {
+          'p_plan_type': planType,
+          'p_count': count,
+          'p_note': note.trim(),
+        },
+      );
+      final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
+      return rows.map(ActivationCodeItem.fromMap).toList();
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<List<ActivationCodeItem>> adminListCodes({int limit = 50}) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_admin_list_codes',
+        params: {'p_limit': limit},
+      );
+      final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
+      return rows.map(ActivationCodeItem.fromMap).toList();
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<List<AdminUserItem>> adminSearchUsers({String query = ''}) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_admin_search_users',
+        params: {'p_query': query.trim()},
+      );
+      final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
+      return rows.map(AdminUserItem.fromMap).toList();
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<List<PasswordResetRequestItem>> adminListResetRequests() async {
+    try {
+      final data = await _client.rpc('beauty_admin_list_reset_requests');
+      final rows = (data as List<dynamic>).cast<Map<String, dynamic>>();
+      return rows.map(PasswordResetRequestItem.fromMap).toList();
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<void> adminResetUserPassword({
+    required String targetUserId,
+    required String tempPassword,
+    String? requestId,
+  }) async {
+    try {
+      await _client.rpc(
+        'beauty_admin_reset_user_password',
+        params: {
+          'p_target_user_id': targetUserId,
+          'p_temp_password': tempPassword,
+          'p_request_id': requestId,
+        },
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<void> adminRejectResetRequest(String requestId) async {
+    try {
+      await _client.rpc(
+        'beauty_admin_reject_reset_request',
+        params: {'p_request_id': requestId},
+      );
+    } catch (e) {
+      _rethrowFriendly(e);
+    }
+  }
+
+  @override
+  Future<PlatformPublicInfo> adminUpdatePlatformConfig({
+    required String supportWechat,
+    required String pricingNotice,
+  }) async {
+    try {
+      final data = await _client.rpc(
+        'beauty_admin_update_platform_config',
+        params: {
+          'p_support_wechat': supportWechat.trim(),
+          'p_pricing_notice': pricingNotice.trim(),
+        },
+      );
+      return PlatformPublicInfo.fromMap(
+        Map<String, dynamic>.from(data as Map),
+      );
     } catch (e) {
       _rethrowFriendly(e);
     }
@@ -595,28 +919,86 @@ class SupabaseLedgerRepository implements LedgerRepository {
   }
 }
 
+class _MemUser {
+  _MemUser({
+    required this.userId,
+    required this.email,
+    required this.password,
+    required this.realName,
+    required this.phone,
+    this.isPlatformAdmin = false,
+  });
+
+  final String userId;
+  final String email;
+  String password;
+  String realName;
+  String phone;
+  bool isPlatformAdmin;
+  bool mustChangePassword = false;
+  final DateTime createdAt = DateTime.now();
+}
+
 class _OwnerBucket {
-  _OwnerBucket({required this.profile});
+  _OwnerBucket({
+    required this.profile,
+    this.ownerName = '',
+    this.ownerPhone = '',
+    this.licenseStatus = LicenseStatus.active,
+    this.licensePlan = 'lifetime',
+  });
 
   ShopProfile profile;
+  String ownerName;
+  String ownerPhone;
+  LicenseStatus licenseStatus;
+  String licensePlan;
+  DateTime? licenseExpiresAt;
   final Map<String, Member> members = {};
   final List<LedgerEntry> entries = [];
   final List<StaffMember> staff = [];
+
+  LicenseStatus get effectiveLicenseStatus {
+    if (licenseStatus == LicenseStatus.suspended) {
+      return LicenseStatus.suspended;
+    }
+    if (licenseStatus != LicenseStatus.active) {
+      return LicenseStatus.pendingActivation;
+    }
+    if (licensePlan == 'lifetime') return LicenseStatus.active;
+    if (licenseExpiresAt == null || licenseExpiresAt!.isBefore(DateTime.now())) {
+      return LicenseStatus.expired;
+    }
+    return LicenseStatus.active;
+  }
 }
 
-/// 内存账本实现：100% 对齐 PostgreSQL 多老板隔离 + 员工邀请审批 + 秒级移除 + 防作恶护栏语义
+/// 内存账本实现：100% 对齐美业通 v2.0 收费授权 + 卡密 + 分层重置密码 + 平台超管语义
 class InMemoryLedgerRepository implements LedgerRepository {
-  InMemoryLedgerRepository({bool seedDemoData = true}) {
+  InMemoryLedgerRepository({
+    bool seedDemoData = true,
+    this.requireLicenseOnSignUp = false,
+  }) {
     if (seedDemoData) {
       _seedDemoOwner();
     }
   }
 
+  /// 默认 false 保持历史单测无需额外发卡密；商业化测试中可设为 true 验证未开通拦截与卡密激活
+  final bool requireLicenseOnSignUp;
+
   final _uuid = const Uuid();
   final _rng = Random();
   StaffSession? _session;
-  final Map<String, ({String userId, String password})> _usersByEmail = {};
+  final Map<String, _MemUser> _usersByEmail = {};
+  final Map<String, _MemUser> _usersById = {};
   final Map<String, _OwnerBucket> _bucketsByOwner = {};
+  final Map<String, ActivationCodeItem> _codes = {};
+  final List<PasswordResetRequestItem> _resetRequests = [];
+  PlatformPublicInfo _platformInfo = const PlatformPublicInfo(
+    supportWechat: 'meiyetong_kf（演示客服微信号）',
+    pricingNotice: '联系平台客服微信转账开通，支持月卡/年卡/永久版。',
+  );
 
   @override
   bool get isDemoMode => true;
@@ -635,10 +1017,25 @@ class InMemoryLedgerRepository implements LedgerRepository {
     }
   }
 
+  String _generateActivationCode() {
+    const chars = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+    while (true) {
+      final p1 =
+          List.generate(4, (_) => chars[_rng.nextInt(chars.length)]).join();
+      final p2 =
+          List.generate(4, (_) => chars[_rng.nextInt(chars.length)]).join();
+      final code = 'MYT-$p1-$p2';
+      if (!_codes.containsKey(code)) return code;
+    }
+  }
+
   _OwnerBucket _createOwnerBucket(
     String ownerId, {
     String defaultName = '我的美业门店',
+    String ownerName = '',
+    String ownerPhone = '',
     String? fixedJoinCode,
+    bool autoActivate = true,
   }) {
     return _bucketsByOwner.putIfAbsent(ownerId, () {
       final now = DateTime.now();
@@ -651,8 +1048,24 @@ class InMemoryLedgerRepository implements LedgerRepository {
           createdAt: now,
           updatedAt: now,
         ),
+        ownerName: ownerName,
+        ownerPhone: ownerPhone,
+        licenseStatus: autoActivate
+            ? LicenseStatus.active
+            : LicenseStatus.pendingActivation,
+        licensePlan: autoActivate ? 'lifetime' : 'unpaid',
       );
     });
+  }
+
+  _MemUser _requireAdminUser() {
+    final s = _session;
+    if (s == null) throw const LedgerException('未授权访问：请先登录');
+    final u = _usersById[s.userId];
+    if (u == null || !u.isPlatformAdmin) {
+      throw const LedgerException('权限不足：仅平台超级管理员可执行此操作');
+    }
+    return u;
   }
 
   ({
@@ -678,6 +1091,19 @@ class InMemoryLedgerRepository implements LedgerRepository {
     throw const StaffRemovedException();
   }
 
+  void _assertLicensed(_OwnerBucket bucket) {
+    final st = bucket.effectiveLicenseStatus;
+    if (st == LicenseStatus.suspended) {
+      throw const LedgerException('门店授权已停用，请联系平台客服处理');
+    }
+    if (st == LicenseStatus.pendingActivation) {
+      throw const LedgerException('门店尚未开通正式授权，请先输入激活码或联系平台客服开通');
+    }
+    if (st == LicenseStatus.expired) {
+      throw const LedgerException('门店授权已到期，历史账本仍可查看和导出，续费后恢复记账');
+    }
+  }
+
   _OwnerBucket _requireOwnerBucket() {
     final ctx = _resolveActive();
     if (!ctx.isOwner) {
@@ -688,12 +1114,23 @@ class InMemoryLedgerRepository implements LedgerRepository {
 
   void _seedDemoOwner() {
     const ownerId = 'demo-staff';
-    _usersByEmail['demo@shop.local'] =
-        (userId: ownerId, password: 'demo-password');
+    final demoUser = _MemUser(
+      userId: ownerId,
+      email: 'demo@shop.local',
+      password: 'demo-password',
+      realName: '演示老板',
+      phone: '13800000000',
+      isPlatformAdmin: true,
+    );
+    _usersByEmail[demoUser.email] = demoUser;
+    _usersById[ownerId] = demoUser;
     final bucket = _createOwnerBucket(
       ownerId,
       defaultName: '美业通演示店',
+      ownerName: '演示老板',
+      ownerPhone: '13800000000',
       fixedJoinCode: 'MYT888',
+      autoActivate: true,
     );
     final now = DateTime.now();
     final m1 = Member(
@@ -776,30 +1213,48 @@ class InMemoryLedgerRepository implements LedgerRepository {
     ]);
   }
 
+  /// 供测试设定超管账号
+  void promoteToPlatformAdmin(String emailOrPhone) {
+    final key = AppConfig.accountToAuthEmail(emailOrPhone);
+    final u = _usersByEmail[key];
+    if (u != null) u.isPlatformAdmin = true;
+  }
+
+  @override
+  Future<PlatformPublicInfo> getPlatformPublicInfo() async => _platformInfo;
+
   @override
   Future<StaffSession> signIn({
     required String email,
     required String password,
   }) async {
-    final normalized = email.trim().toLowerCase();
-    final effectiveEmail =
-        normalized.isEmpty ? 'demo@shop.local' : normalized;
-    final existing = _usersByEmail[effectiveEmail];
+    final normalized = email.trim().isEmpty
+        ? 'demo@shop.local'
+        : AppConfig.accountToAuthEmail(email);
+    final existing = _usersByEmail[normalized];
     if (existing != null) {
       if (existing.password != password) {
-        throw const LedgerException('邮箱或密码不正确，请核对后重试');
+        throw const LedgerException('账号或密码不正确，请核对后重试');
       }
       _session = StaffSession(
         userId: existing.userId,
-        email: effectiveEmail,
+        email: normalized,
         isDemo: true,
       );
       return _session!;
     }
     final uid = _uuid.v4();
-    _usersByEmail[effectiveEmail] = (userId: uid, password: password);
-    _createOwnerBucket(uid);
-    _session = StaffSession(userId: uid, email: effectiveEmail, isDemo: true);
+    final u = _MemUser(
+      userId: uid,
+      email: normalized,
+      password: password,
+      realName: '老板',
+      phone: '',
+    );
+    _usersByEmail[normalized] = u;
+    _usersById[uid] = u;
+    _createOwnerBucket(uid, autoActivate: !requireLicenseOnSignUp);
+    _session = StaffSession(userId: uid, email: normalized, isDemo: true);
     return _session!;
   }
 
@@ -808,19 +1263,36 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required String email,
     required String password,
     String shopName = '我的美业门店',
+    String realName = '',
+    String phone = '',
   }) async {
-    final normalized = email.trim().toLowerCase();
-    if (_usersByEmail.containsKey(normalized)) {
-      throw const LedgerException('该邮箱已注册，请切换到「账号登录」直接登录');
+    final effectivePhone = phone.trim().isNotEmpty
+        ? phone.trim()
+        : (email.contains('@') ? '' : email.trim());
+    final authEmail = AppConfig.accountToAuthEmail(
+      effectivePhone.isNotEmpty ? effectivePhone : email,
+    );
+    if (_usersByEmail.containsKey(authEmail)) {
+      throw const LedgerException('该手机号/账号已注册，请直接登录');
     }
     final uid = _uuid.v4();
-    _usersByEmail[normalized] = (userId: uid, password: password);
-    final trimmedShop = shopName.trim();
+    final u = _MemUser(
+      userId: uid,
+      email: authEmail,
+      password: password,
+      realName: realName.trim(),
+      phone: effectivePhone,
+    );
+    _usersByEmail[authEmail] = u;
+    _usersById[uid] = u;
     _createOwnerBucket(
       uid,
-      defaultName: trimmedShop.isEmpty ? '我的美业门店' : trimmedShop,
+      defaultName: shopName.trim().isEmpty ? '我的美业门店' : shopName.trim(),
+      ownerName: realName.trim(),
+      ownerPhone: effectivePhone,
+      autoActivate: !requireLicenseOnSignUp,
     );
-    _session = StaffSession(userId: uid, email: normalized, isDemo: true);
+    _session = StaffSession(userId: uid, email: authEmail, isDemo: true);
     return _session!;
   }
 
@@ -830,22 +1302,40 @@ class InMemoryLedgerRepository implements LedgerRepository {
     required String password,
     required String joinCode,
     required String displayName,
+    String phone = '',
   }) async {
-    final normalized = email.trim().toLowerCase();
-    final existing = _usersByEmail[normalized];
+    final effectivePhone = phone.trim().isNotEmpty
+        ? phone.trim()
+        : (email.contains('@') ? '' : email.trim());
+    final authEmail = AppConfig.accountToAuthEmail(
+      effectivePhone.isNotEmpty ? effectivePhone : email,
+    );
+    final existing = _usersByEmail[authEmail];
     late String uid;
     if (existing != null) {
       if (existing.password != password) {
-        throw const LedgerException('该邮箱已存在但密码不正确');
+        throw const LedgerException('该账号已存在但密码不正确');
       }
       uid = existing.userId;
     } else {
       uid = _uuid.v4();
-      _usersByEmail[normalized] = (userId: uid, password: password);
+      final u = _MemUser(
+        userId: uid,
+        email: authEmail,
+        password: password,
+        realName: displayName.trim(),
+        phone: effectivePhone,
+      );
+      _usersByEmail[authEmail] = u;
+      _usersById[uid] = u;
     }
-    _session = StaffSession(userId: uid, email: normalized, isDemo: true);
+    _session = StaffSession(userId: uid, email: authEmail, isDemo: true);
     try {
-      await requestJoinShop(joinCode: joinCode, displayName: displayName);
+      await requestJoinShop(
+        joinCode: joinCode,
+        displayName: displayName,
+        phone: effectivePhone,
+      );
     } catch (_) {
       _session = null;
       rethrow;
@@ -857,6 +1347,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
   Future<void> requestJoinShop({
     required String joinCode,
     required String displayName,
+    String phone = '',
   }) async {
     final s = _session;
     if (s == null) throw const LedgerException('未授权操作：请先登录账号');
@@ -865,7 +1356,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     if (code.length != 6) throw const LedgerException('请输入 6 位门店邀请码');
     if (name.isEmpty) throw const LedgerException('请输入员工姓名');
     if (_bucketsByOwner.containsKey(s.userId)) {
-      throw const LedgerException('当前邮箱已是门店老板账号，请使用其他邮箱作为员工账号加入');
+      throw const LedgerException('当前账号已是门店老板，请使用其他手机号作为员工加入');
     }
     final target = _bucketsByOwner.values
         .where((b) => b.profile.joinCode == code)
@@ -886,6 +1377,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
         id: _uuid.v4(),
         userId: s.userId,
         email: s.email,
+        phone: phone.trim(),
         displayName: name,
         status: StaffMemberStatus.pending,
         createdAt: DateTime.now(),
@@ -899,9 +1391,75 @@ class InMemoryLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<void> changeOwnPassword(String newPassword) async {
+    final s = _session;
+    if (s == null) throw const LedgerException('请先登录');
+    if (newPassword.length < 6) throw const LedgerException('新密码长度至少 6 位');
+    final u = _usersById[s.userId];
+    if (u != null) {
+      u.password = newPassword;
+      u.mustChangePassword = false;
+    }
+  }
+
+  @override
+  Future<void> submitPasswordResetRequest({
+    required String phone,
+    required String realName,
+    String shopName = '',
+    String roleHint = 'owner',
+  }) async {
+    final trimmedPhone = phone.trim();
+    final trimmedName = realName.trim();
+    if (trimmedPhone.length < 4) throw const LedgerException('请输入有效手机号');
+    if (trimmedName.isEmpty) throw const LedgerException('请输入真实姓名');
+
+    final matchedUser = _usersById.values
+        .where((u) => u.phone == trimmedPhone)
+        .firstOrNull;
+    String matchedShop = '';
+    if (matchedUser != null) {
+      final own = _bucketsByOwner[matchedUser.userId];
+      if (own != null) {
+        matchedShop = own.profile.shopName;
+      } else {
+        for (final b in _bucketsByOwner.values) {
+          if (b.staff.any((s) => s.userId == matchedUser.userId)) {
+            matchedShop = b.profile.shopName;
+            break;
+          }
+        }
+      }
+    }
+
+    _resetRequests.insert(
+      0,
+      PasswordResetRequestItem(
+        id: _uuid.v4(),
+        phone: trimmedPhone,
+        realName: trimmedName,
+        shopName: shopName.trim(),
+        roleHint: roleHint,
+        status: 'pending',
+        matchedUserId: matchedUser?.userId,
+        matchedRealName: matchedUser?.realName ?? '',
+        matchedShopName: matchedShop,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  @override
   Future<WorkspaceContext> getWorkspaceStatus() async {
     final s = _session;
     if (s == null) throw const LedgerException('未授权访问：请先登录账号');
+    final curUser = _usersById[s.userId];
+    final isAdmin = curUser?.isPlatformAdmin ?? false;
+    final mustChange = curUser?.mustChangePassword ?? false;
+    final pendingResets = isAdmin
+        ? _resetRequests.where((r) => r.status == 'pending').length
+        : 0;
+
     final own = _bucketsByOwner[s.userId];
     if (own != null) {
       final pending = own.staff
@@ -911,10 +1469,18 @@ class InMemoryLedgerRepository implements LedgerRepository {
         status: WorkspaceStatus.owner,
         shopOwnerId: own.profile.ownerId,
         shopName: own.profile.shopName,
-        displayName: '老板',
+        displayName: own.ownerName.isEmpty ? '老板' : own.ownerName,
         joinCode: own.profile.joinCode,
         staffMaxAmountCents: own.profile.staffMaxAmountCents,
         pendingStaffCount: pending,
+        isPlatformAdmin: isAdmin,
+        mustChangePassword: mustChange,
+        licenseStatus: own.effectiveLicenseStatus,
+        licensePlan: own.licensePlan,
+        licenseExpiresAt: own.licenseExpiresAt,
+        supportWechat: _platformInfo.supportWechat,
+        pricingNotice: _platformInfo.pricingNotice,
+        pendingResetCount: pendingResets,
       );
     }
     for (final b in _bucketsByOwner.values) {
@@ -931,6 +1497,14 @@ class InMemoryLedgerRepository implements LedgerRepository {
           joinCode: '',
           staffMaxAmountCents: b.profile.staffMaxAmountCents,
           pendingStaffCount: 0,
+          isPlatformAdmin: isAdmin,
+          mustChangePassword: mustChange,
+          licenseStatus: b.effectiveLicenseStatus,
+          licensePlan: b.licensePlan,
+          licenseExpiresAt: b.licenseExpiresAt,
+          supportWechat: _platformInfo.supportWechat,
+          pricingNotice: _platformInfo.pricingNotice,
+          pendingResetCount: pendingResets,
         );
       }
     }
@@ -948,6 +1522,10 @@ class InMemoryLedgerRepository implements LedgerRepository {
           joinCode: '',
           staffMaxAmountCents: b.profile.staffMaxAmountCents,
           pendingStaffCount: 0,
+          isPlatformAdmin: isAdmin,
+          mustChangePassword: mustChange,
+          supportWechat: _platformInfo.supportWechat,
+          pricingNotice: _platformInfo.pricingNotice,
         );
       }
     }
@@ -965,10 +1543,11 @@ class InMemoryLedgerRepository implements LedgerRepository {
           joinCode: '',
           staffMaxAmountCents: 0,
           pendingStaffCount: 0,
+          licenseStatus: LicenseStatus.suspended,
         );
       }
     }
-    return const WorkspaceContext(
+    return WorkspaceContext(
       status: WorkspaceStatus.unassigned,
       shopOwnerId: '',
       shopName: '',
@@ -976,6 +1555,9 @@ class InMemoryLedgerRepository implements LedgerRepository {
       joinCode: '',
       staffMaxAmountCents: 0,
       pendingStaffCount: 0,
+      isPlatformAdmin: isAdmin,
+      mustChangePassword: mustChange,
+      licenseStatus: LicenseStatus.pendingActivation,
     );
   }
 
@@ -1032,6 +1614,36 @@ class InMemoryLedgerRepository implements LedgerRepository {
   }
 
   @override
+  Future<void> redeemActivationCode(String code) async {
+    final bucket = _requireOwnerBucket();
+    final key = code.trim().toUpperCase();
+    final item = _codes[key];
+    if (item == null) throw const LedgerException('激活码无效，请核对后重试');
+    if (item.isUsed) throw const LedgerException('该激活码已被使用，无法重复兑换');
+    _codes[key] = ActivationCodeItem(
+      code: item.code,
+      planType: item.planType,
+      durationDays: item.durationDays,
+      note: item.note,
+      usedShopName: bucket.profile.shopName,
+      usedAt: DateTime.now(),
+      createdAt: item.createdAt,
+    );
+    bucket.licenseStatus = LicenseStatus.active;
+    if (item.planType == 'lifetime' || bucket.licensePlan == 'lifetime') {
+      bucket.licensePlan = 'lifetime';
+      bucket.licenseExpiresAt = null;
+    } else {
+      final base = (bucket.licenseExpiresAt != null &&
+              bucket.licenseExpiresAt!.isAfter(DateTime.now()))
+          ? bucket.licenseExpiresAt!
+          : DateTime.now();
+      bucket.licensePlan = item.planType;
+      bucket.licenseExpiresAt = base.add(Duration(days: item.durationDays));
+    }
+  }
+
+  @override
   Future<List<StaffMember>> listStaff() async {
     final bucket = _requireOwnerBucket();
     final copy = List<StaffMember>.from(bucket.staff);
@@ -1075,6 +1687,237 @@ class InMemoryLedgerRepository implements LedgerRepository {
     );
     bucket.staff[idx] = updated;
     return updated;
+  }
+
+  @override
+  Future<void> ownerResetStaffPassword({
+    required String staffId,
+    required String tempPassword,
+  }) async {
+    final bucket = _requireOwnerBucket();
+    if (tempPassword.length < 6) throw const LedgerException('临时密码长度至少 6 位');
+    final staff = bucket.staff
+        .where((s) =>
+            s.id == staffId &&
+            (s.status == StaffMemberStatus.active ||
+                s.status == StaffMemberStatus.pending))
+        .firstOrNull;
+    if (staff == null) throw const LedgerException('未找到本店该员工记录');
+    final user = _usersById[staff.userId];
+    if (user == null) throw const LedgerException('目标账号不存在');
+    user.password = tempPassword;
+    user.mustChangePassword = true;
+  }
+
+  @override
+  Future<List<AdminShopItem>> adminListShops({String query = ''}) async {
+    _requireAdminUser();
+    final q = query.trim().toLowerCase();
+    return _bucketsByOwner.values.where((b) {
+      if (q.isEmpty) return true;
+      final u = _usersById[b.profile.ownerId];
+      return b.profile.shopName.toLowerCase().contains(q) ||
+          b.ownerName.toLowerCase().contains(q) ||
+          b.ownerPhone.contains(q) ||
+          (u?.email.toLowerCase().contains(q) ?? false);
+    }).map((b) {
+      final u = _usersById[b.profile.ownerId];
+      return AdminShopItem(
+        ownerId: b.profile.ownerId,
+        shopName: b.profile.shopName,
+        ownerName: b.ownerName,
+        ownerPhone: b.ownerPhone,
+        ownerEmail: u?.email ?? '',
+        licenseStatus: b.effectiveLicenseStatus,
+        licensePlan: b.licensePlan,
+        licenseExpiresAt: b.licenseExpiresAt,
+        staffCount: b.staff
+            .where((s) => s.status == StaffMemberStatus.active)
+            .length,
+        memberCount: b.members.length,
+        createdAt: b.profile.createdAt,
+      );
+    }).toList();
+  }
+
+  @override
+  Future<void> adminGrantLicense({
+    required String shopOwnerId,
+    required String action,
+    int days = 31,
+  }) async {
+    _requireAdminUser();
+    final bucket = _bucketsByOwner[shopOwnerId];
+    if (bucket == null) throw const LedgerException('未找到目标门店');
+    if (action == 'suspend') {
+      bucket.licenseStatus = LicenseStatus.suspended;
+    } else if (action == 'pending') {
+      bucket.licenseStatus = LicenseStatus.pendingActivation;
+      bucket.licensePlan = 'unpaid';
+      bucket.licenseExpiresAt = null;
+    } else if (action == 'lifetime') {
+      bucket.licenseStatus = LicenseStatus.active;
+      bucket.licensePlan = 'lifetime';
+      bucket.licenseExpiresAt = null;
+    } else {
+      final base = (bucket.licenseExpiresAt != null &&
+              bucket.licenseExpiresAt!.isAfter(DateTime.now()))
+          ? bucket.licenseExpiresAt!
+          : DateTime.now();
+      bucket.licenseStatus = LicenseStatus.active;
+      bucket.licensePlan = action;
+      bucket.licenseExpiresAt = base.add(Duration(days: days));
+    }
+  }
+
+  @override
+  Future<List<ActivationCodeItem>> adminGenerateCodes({
+    required String planType,
+    int count = 1,
+    String note = '',
+  }) async {
+    _requireAdminUser();
+    final days = switch (planType) {
+      'monthly' => 31,
+      'yearly' => 366,
+      'lifetime' => 0,
+      _ => throw const LedgerException('无效的套餐类型'),
+    };
+    final created = <ActivationCodeItem>[];
+    for (var i = 0; i < count.clamp(1, 20); i++) {
+      final item = ActivationCodeItem(
+        code: _generateActivationCode(),
+        planType: planType,
+        durationDays: days,
+        note: note.trim(),
+        usedShopName: '',
+        createdAt: DateTime.now(),
+      );
+      _codes[item.code] = item;
+      created.add(item);
+    }
+    return created;
+  }
+
+  @override
+  Future<List<ActivationCodeItem>> adminListCodes({int limit = 50}) async {
+    _requireAdminUser();
+    return _codes.values.take(limit).toList();
+  }
+
+  @override
+  Future<List<AdminUserItem>> adminSearchUsers({String query = ''}) async {
+    _requireAdminUser();
+    final q = query.trim().toLowerCase();
+    final list = <AdminUserItem>[];
+    for (final u in _usersById.values) {
+      final own = _bucketsByOwner[u.userId];
+      String role = 'user';
+      String shopName = '';
+      if (own != null) {
+        role = 'owner';
+        shopName = own.profile.shopName;
+      } else {
+        for (final b in _bucketsByOwner.values) {
+          if (b.staff.any((s) => s.userId == u.userId)) {
+            role = 'staff';
+            shopName = b.profile.shopName;
+            break;
+          }
+        }
+      }
+      if (q.isEmpty ||
+          u.realName.toLowerCase().contains(q) ||
+          u.phone.contains(q) ||
+          u.email.toLowerCase().contains(q) ||
+          shopName.toLowerCase().contains(q)) {
+        list.add(AdminUserItem(
+          userId: u.userId,
+          realName: u.realName.isEmpty ? '未命名' : u.realName,
+          phone: u.phone,
+          email: u.email,
+          role: role,
+          shopName: shopName,
+          mustChangePassword: u.mustChangePassword,
+          createdAt: u.createdAt,
+        ));
+      }
+    }
+    return list;
+  }
+
+  @override
+  Future<List<PasswordResetRequestItem>> adminListResetRequests() async {
+    _requireAdminUser();
+    return List<PasswordResetRequestItem>.from(_resetRequests);
+  }
+
+  @override
+  Future<void> adminResetUserPassword({
+    required String targetUserId,
+    required String tempPassword,
+    String? requestId,
+  }) async {
+    _requireAdminUser();
+    if (tempPassword.length < 6) throw const LedgerException('临时密码长度至少 6 位');
+    final u = _usersById[targetUserId];
+    if (u == null) throw const LedgerException('目标账号不存在');
+    u.password = tempPassword;
+    u.mustChangePassword = true;
+    if (requestId != null) {
+      final idx = _resetRequests.indexWhere((r) => r.id == requestId);
+      if (idx >= 0) {
+        final r = _resetRequests[idx];
+        _resetRequests[idx] = PasswordResetRequestItem(
+          id: r.id,
+          phone: r.phone,
+          realName: r.realName,
+          shopName: r.shopName,
+          roleHint: r.roleHint,
+          status: 'resolved',
+          matchedUserId: r.matchedUserId,
+          matchedRealName: r.matchedRealName,
+          matchedShopName: r.matchedShopName,
+          createdAt: r.createdAt,
+          resolvedAt: DateTime.now(),
+        );
+      }
+    }
+  }
+
+  @override
+  Future<void> adminRejectResetRequest(String requestId) async {
+    _requireAdminUser();
+    final idx = _resetRequests.indexWhere((r) => r.id == requestId);
+    if (idx >= 0) {
+      final r = _resetRequests[idx];
+      _resetRequests[idx] = PasswordResetRequestItem(
+        id: r.id,
+        phone: r.phone,
+        realName: r.realName,
+        shopName: r.shopName,
+        roleHint: r.roleHint,
+        status: 'rejected',
+        matchedUserId: r.matchedUserId,
+        matchedRealName: r.matchedRealName,
+        matchedShopName: r.matchedShopName,
+        createdAt: r.createdAt,
+        resolvedAt: DateTime.now(),
+      );
+    }
+  }
+
+  @override
+  Future<PlatformPublicInfo> adminUpdatePlatformConfig({
+    required String supportWechat,
+    required String pricingNotice,
+  }) async {
+    _requireAdminUser();
+    _platformInfo = PlatformPublicInfo(
+      supportWechat: supportWechat.trim(),
+      pricingNotice: pricingNotice.trim(),
+    );
+    return _platformInfo;
   }
 
   @override
@@ -1132,6 +1975,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     String note = '',
   }) async {
     final ctx = _resolveActive();
+    _assertLicensed(ctx.bucket);
     final bucket = ctx.bucket;
     final trimmedName = name.trim();
     final trimmedPhone = phone.trim();
@@ -1194,6 +2038,7 @@ class InMemoryLedgerRepository implements LedgerRepository {
     String note = '',
   }) async {
     final ctx = _resolveActive();
+    _assertLicensed(ctx.bucket);
     final bucket = ctx.bucket;
     if (requestId.trim().isEmpty) {
       throw const LedgerException('缺少幂等请求标识 request_id');

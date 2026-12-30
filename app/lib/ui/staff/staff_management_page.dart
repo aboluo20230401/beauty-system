@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/app_config.dart';
 import '../../core/app_theme.dart';
 import '../../core/money_format.dart';
 import '../../data/ledger_repository.dart';
@@ -158,6 +159,62 @@ class _StaffManagementPageState extends State<StaffManagementPage> {
     }
   }
 
+  Future<void> _resetStaffPassword(StaffMember member) async {
+    final tempPwd = AppConfig.generateTempPassword();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('重置「${member.displayName}」的登录密码'),
+        content: Text(
+          '将为员工（${AppConfig.formatAccountDisplay(member.email, phone: member.phone)}）生成 8 位一次性临时密码：\n\n$tempPwd\n\n员工用此临时密码登录后，系统会强制要求其修改为自己的新密码。确认立即重置吗？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认重置'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    setState(() => _busy = true);
+    try {
+      await widget.repository.ownerResetStaffPassword(
+        staffId: member.id,
+        tempPassword: tempPwd,
+      );
+      if (!mounted) return;
+      await Clipboard.setData(ClipboardData(text: tempPwd));
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('员工密码已重置并复制'),
+          content: SelectableText(
+            '员工：${member.displayName}\n登录账号：${AppConfig.formatAccountDisplay(member.email, phone: member.phone)}\n临时密码：$tempPwd\n\n已自动复制到剪贴板，发给员工登录后系统将提示其修改为新密码。',
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _remove(StaffMember member) async {
     final isPending = member.status == StaffMemberStatus.pending;
     bool rotateCodeToo = !isPending;
@@ -272,7 +329,7 @@ class _StaffManagementPageState extends State<StaffManagementPage> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      '让员工在登录页点「员工加入」输入此码，提交后需你在此页点「通过」才会生效。',
+                      '让员工在登录页点「员工加入」输入此码与真实姓名/手机号，提交后需你在此页点「通过」才会生效。',
                       style: TextStyle(fontSize: 13, color: AppTheme.inkMuted),
                     ),
                     const SizedBox(height: 14),
@@ -349,7 +406,7 @@ class _StaffManagementPageState extends State<StaffManagementPage> {
                 border: Border.all(color: AppTheme.border),
               ),
               child: const Text(
-                '员工默认严格最小权限：仅可建档、扫码充值、报号扣款与查看本人流水；手机号全程脱敏防偷客源，冲正/退卡/改资料/全店导出均仅老板可用。',
+                '员工忘记密码时，你可以直接点下方「重置密码」生成临时密码交给他；离职点「离职移除」后 1 秒内权限物理失效。',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: AppTheme.inkMuted,
@@ -404,6 +461,7 @@ class _StaffManagementPageState extends State<StaffManagementPage> {
                 ...activeList.map((m) => _StaffCard(
                       member: m,
                       busy: _busy,
+                      onResetPassword: () => _resetStaffPassword(m),
                       onRemove: () => _remove(m),
                     )),
               if (removedList.isNotEmpty) ...[
@@ -447,12 +505,14 @@ class _StaffCard extends StatelessWidget {
     required this.member,
     required this.busy,
     this.onApprove,
+    this.onResetPassword,
     this.onRemove,
   });
 
   final StaffMember member;
   final bool busy;
   final VoidCallback? onApprove;
+  final VoidCallback? onResetPassword;
   final VoidCallback? onRemove;
 
   @override
@@ -472,6 +532,9 @@ class _StaffCard extends StatelessWidget {
       StaffMemberStatus.removed =>
         '移除时间：${dtFmt.format((member.removedAt ?? member.createdAt).toLocal())}',
     };
+
+    final accountStr =
+        AppConfig.formatAccountDisplay(member.email, phone: member.phone);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -519,7 +582,7 @@ class _StaffCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          member.email,
+                          '登录账号：$accountStr',
                           style: const TextStyle(
                             fontSize: 13.5,
                             color: AppTheme.inkMuted,
@@ -538,7 +601,9 @@ class _StaffCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (onApprove != null || onRemove != null) ...[
+              if (onApprove != null ||
+                  onResetPassword != null ||
+                  onRemove != null) ...[
                 const SizedBox(height: 12),
                 Row(
                   children: [
@@ -550,7 +615,17 @@ class _StaffCard extends StatelessWidget {
                           label: const Text('通过审核'),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
+                    ],
+                    if (onResetPassword != null) ...[
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: busy ? null : onResetPassword,
+                          icon: const Icon(Icons.lock_reset_outlined, size: 18),
+                          label: const Text('重置密码'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                     ],
                     if (onRemove != null)
                       Expanded(

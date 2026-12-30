@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../config/app_config.dart';
@@ -30,12 +31,12 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
-  final _emailCtrl = TextEditingController();
+  final _accountCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
   final _confirmPwdCtrl = TextEditingController();
   final _shopNameCtrl = TextEditingController();
+  final _realNameCtrl = TextEditingController();
   final _joinCodeCtrl = TextEditingController();
-  final _staffNameCtrl = TextEditingController();
   _AuthMode _mode = _AuthMode.signIn;
   bool _obscure = true;
   bool _loading = false;
@@ -47,12 +48,12 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   void dispose() {
-    _emailCtrl.dispose();
+    _accountCtrl.dispose();
     _passwordCtrl.dispose();
     _confirmPwdCtrl.dispose();
     _shopNameCtrl.dispose();
+    _realNameCtrl.dispose();
     _joinCodeCtrl.dispose();
-    _staffNameCtrl.dispose();
     super.dispose();
   }
 
@@ -73,15 +74,18 @@ class _LoginPageState extends State<LoginPage> {
 
     try {
       final StaffSession session;
+      final account = _accountCtrl.text.trim();
       switch (_mode) {
         case _AuthMode.signIn:
           session = await repo.signIn(
-            email: _emailCtrl.text.trim(),
+            email: account,
             password: _passwordCtrl.text,
           );
         case _AuthMode.ownerSignUp:
           session = await repo.signUp(
-            email: _emailCtrl.text.trim(),
+            email: account,
+            phone: account,
+            realName: _realNameCtrl.text.trim(),
             password: _passwordCtrl.text,
             shopName: _shopNameCtrl.text.trim().isEmpty
                 ? '我的美业门店'
@@ -89,10 +93,11 @@ class _LoginPageState extends State<LoginPage> {
           );
         case _AuthMode.staffJoin:
           session = await repo.signUpAsStaff(
-            email: _emailCtrl.text.trim(),
+            email: account,
+            phone: account,
             password: _passwordCtrl.text,
             joinCode: _joinCodeCtrl.text.trim().toUpperCase(),
-            displayName: _staffNameCtrl.text.trim(),
+            displayName: _realNameCtrl.text.trim(),
           );
       }
       if (!mounted) return;
@@ -108,6 +113,31 @@ class _LoginPageState extends State<LoginPage> {
         setState(() => _loading = false);
       }
     }
+  }
+
+  Future<void> _openForgotPassword() async {
+    final repo = widget.supabaseRepository;
+    if (repo == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('离线模式下无需找回密码')),
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _ForgotPasswordSheet(
+        repository: repo,
+        initialPhone: AppConfig.isChinaMobile(_accountCtrl.text.trim())
+            ? _accountCtrl.text.trim()
+            : '',
+      ),
+    );
   }
 
   @override
@@ -171,7 +201,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    '老板独立账本 · 员工邀请审批 · 离职秒级封禁权限',
+                    '手机号快捷开店 · 员工审批防作恶 · 后台极速找回密码',
                     style: TextStyle(
                       fontSize: 13.5,
                       color: AppTheme.inkMuted,
@@ -248,10 +278,13 @@ class _LoginPageState extends State<LoginPage> {
                                 enabled: !_loading && widget.hasSupabaseConfig,
                                 textInputAction: TextInputAction.next,
                                 decoration: const InputDecoration(
-                                  labelText: '门店名称（选填）',
-                                  hintText: '例如：阿杰造型、悦美工作室',
+                                  labelText: '门店名称 *',
+                                  hintText: '例如：星辰造型、悦美工作室',
                                   prefixIcon: Icon(Icons.store_outlined),
                                 ),
+                                validator: (v) => (v ?? '').trim().isEmpty
+                                    ? '请输入门店名称'
+                                    : null,
                               ),
                               const SizedBox(height: 12),
                             ],
@@ -277,38 +310,52 @@ class _LoginPageState extends State<LoginPage> {
                                 },
                               ),
                               const SizedBox(height: 12),
+                            ],
+                            if (_isOwnerSignUp || _isStaffJoin) ...[
                               TextFormField(
-                                controller: _staffNameCtrl,
+                                controller: _realNameCtrl,
                                 enabled: !_loading && widget.hasSupabaseConfig,
                                 textInputAction: TextInputAction.next,
-                                decoration: const InputDecoration(
-                                  labelText: '员工真实姓名 *',
-                                  hintText: '将记录在每笔操作流水中',
-                                  prefixIcon: Icon(Icons.badge_outlined),
+                                decoration: InputDecoration(
+                                  labelText:
+                                      _isOwnerSignUp ? '老板真实姓名 *' : '员工真实姓名 *',
+                                  hintText: '用于账本实名与忘记密码身份核验',
+                                  prefixIcon: const Icon(Icons.badge_outlined),
                                 ),
-                                validator: (v) {
-                                  if ((v ?? '').trim().isEmpty) {
-                                    return '请输入员工姓名';
-                                  }
-                                  return null;
-                                },
+                                validator: (v) => (v ?? '').trim().isEmpty
+                                    ? '请输入真实姓名'
+                                    : null,
                               ),
                               const SizedBox(height: 12),
                             ],
                             TextFormField(
-                              controller: _emailCtrl,
+                              controller: _accountCtrl,
                               enabled: !_loading && widget.hasSupabaseConfig,
-                              keyboardType: TextInputType.emailAddress,
+                              keyboardType: _needsConfirmPwd
+                                  ? TextInputType.phone
+                                  : TextInputType.emailAddress,
                               textInputAction: TextInputAction.next,
                               decoration: InputDecoration(
-                                labelText: _isStaffJoin ? '员工邮箱 *' : '登录邮箱 *',
-                                hintText: 'yourname@example.com',
-                                prefixIcon: const Icon(Icons.email_outlined),
+                                labelText: _needsConfirmPwd
+                                    ? '11 位手机号 *'
+                                    : '手机号（兼容老邮箱）*',
+                                hintText: _needsConfirmPwd
+                                    ? '例如：13800138000'
+                                    : '输入 11 位手机号或旧邮箱',
+                                prefixIcon: const Icon(Icons.phone_iphone),
                               ),
                               validator: (v) {
                                 final s = (v ?? '').trim();
-                                if (s.isEmpty || !s.contains('@')) {
-                                  return '请输入有效邮箱地址';
+                                if (_needsConfirmPwd) {
+                                  if (!AppConfig.isChinaMobile(s)) {
+                                    return '请输入正确的 11 位中国大陆手机号';
+                                  }
+                                  return null;
+                                }
+                                if (s.isEmpty) return '请输入手机号或邮箱';
+                                if (!s.contains('@') &&
+                                    !AppConfig.isChinaMobile(s)) {
+                                  return '请输入正确的 11 位手机号或完整邮箱';
                                 }
                                 return null;
                               },
@@ -325,7 +372,7 @@ class _LoginPageState extends State<LoginPage> {
                                   _needsConfirmPwd ? null : (_) => _submit(),
                               decoration: InputDecoration(
                                 labelText: _needsConfirmPwd
-                                    ? '设置密码（至少 6 位）*'
+                                    ? '设置登录密码（至少 6 位）*'
                                     : '登录密码 *',
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: IconButton(
@@ -383,7 +430,7 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 18),
+                            const SizedBox(height: 16),
                             FilledButton(
                               onPressed: (_loading || !widget.hasSupabaseConfig)
                                   ? null
@@ -399,10 +446,24 @@ class _LoginPageState extends State<LoginPage> {
                                     )
                                   : Text(switch (_mode) {
                                       _AuthMode.signIn => '登录美业通',
-                                      _AuthMode.ownerSignUp => '注册并开通专属门店',
+                                      _AuthMode.ownerSignUp => '注册门店账号',
                                       _AuthMode.staffJoin => '提交加入申请（待老板审核）',
                                     }),
                             ),
+                            if (_mode == _AuthMode.signIn &&
+                                widget.hasSupabaseConfig) ...[
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton.icon(
+                                  onPressed:
+                                      _loading ? null : _openForgotPassword,
+                                  icon: const Icon(Icons.help_outline,
+                                      size: 16),
+                                  label: const Text('忘记密码？联系后台找回'),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -419,9 +480,14 @@ class _LoginPageState extends State<LoginPage> {
                   ],
                   const SizedBox(height: 14),
                   Text(
-                    _isStaffJoin
-                        ? '员工申请提交后需由老板在「员工管理」点击通过才可收银；老板可随时一键移除员工权限。'
-                        : '不同门店数据在数据库层通过 RLS 物理隔离，员工默认仅限收银与脱敏查卡。',
+                    switch (_mode) {
+                      _AuthMode.ownerSignUp =>
+                        '新注册门店需联系平台客服开通正式授权或输入激活码后使用；所有门店数据严格隔离。',
+                      _AuthMode.staffJoin =>
+                        '员工申请提交后需由老板在「员工管理」点击通过才可收银；离职后老板可秒级移除。',
+                      _AuthMode.signIn =>
+                        '新账号请使用 11 位手机号登录，老测试邮箱账号亦可直接输入登录。',
+                    },
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontSize: 12,
@@ -432,6 +498,275 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ForgotPasswordSheet extends StatefulWidget {
+  const _ForgotPasswordSheet({
+    required this.repository,
+    required this.initialPhone,
+  });
+
+  final LedgerRepository repository;
+  final String initialPhone;
+
+  @override
+  State<_ForgotPasswordSheet> createState() => _ForgotPasswordSheetState();
+}
+
+class _ForgotPasswordSheetState extends State<_ForgotPasswordSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _phoneCtrl;
+  final _nameCtrl = TextEditingController();
+  final _shopCtrl = TextEditingController();
+  String _roleHint = 'owner';
+  PlatformPublicInfo? _info;
+  bool _submitting = false;
+  bool _submitted = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _phoneCtrl = TextEditingController(text: widget.initialPhone);
+    _loadInfo();
+  }
+
+  Future<void> _loadInfo() async {
+    final info = await widget.repository.getPlatformPublicInfo();
+    if (mounted) setState(() => _info = info);
+  }
+
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    _nameCtrl.dispose();
+    _shopCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.submitPasswordResetRequest(
+        phone: _phoneCtrl.text.trim(),
+        realName: _nameCtrl.text.trim(),
+        shopName: _shopCtrl.text.trim(),
+        roleHint: _roleHint,
+      );
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _submitted = true;
+      });
+    } on LedgerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = '提交失败：$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.of(context).viewInsets.bottom;
+    final support = _info?.supportWechat ?? '加载中...';
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, inset + 24),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '忘记密码 · 后台协助找回',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'owner', label: Text('我是门店老板')),
+                ButtonSegment(value: 'staff', label: Text('我是门店员工')),
+              ],
+              selected: {_roleHint},
+              onSelectionChanged: (s) => setState(() => _roleHint = s.first),
+            ),
+            const SizedBox(height: 12),
+            if (_roleHint == 'staff')
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text(
+                  '最快方式：直接联系本店老板，老板在 App 右上角「员工管理」点「重置密码」即可秒级生成临时密码给你！如老板不方便处理，也可在下方提交平台工单。',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppTheme.primary,
+                    height: 1.5,
+                  ),
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.amberSoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '平台客服联系方式（核验身份后后台一键重置临时密码）：',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.amber,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            support,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: support));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('已复制客服联系方式')),
+                            );
+                          },
+                          child: const Text('复制'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 14),
+            if (_submitted)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: AppTheme.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  children: [
+                    const Icon(Icons.check_circle_rounded,
+                        color: AppTheme.primary, size: 42),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '找回密码工单已提交到后台',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '请联系客服（$support）核验身份，后台重置后会给你一个一次性临时密码，登录后设置新密码即可。',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13, height: 1.5),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextFormField(
+                      controller: _phoneCtrl,
+                      enabled: !_submitting,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(
+                        labelText: '注册手机号 *',
+                        hintText: '输入你的 11 位手机号',
+                      ),
+                      validator: (v) => (v ?? '').trim().length < 4
+                          ? '请输入正确的手机号'
+                          : null,
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _nameCtrl,
+                      enabled: !_submitting,
+                      decoration: const InputDecoration(
+                        labelText: '真实姓名 *',
+                        hintText: '用于后台核对本人身份',
+                      ),
+                      validator: (v) =>
+                          (v ?? '').trim().isEmpty ? '请输入真实姓名' : null,
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _shopCtrl,
+                      enabled: !_submitting,
+                      decoration: const InputDecoration(
+                        labelText: '所属门店名称（选填）',
+                        hintText: '例如：星辰造型',
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
+                      Text(_error!,
+                          style: const TextStyle(color: AppTheme.danger)),
+                    ],
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: _submitting ? null : _submit,
+                      child: _submitting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('提交密码重置工单'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ),
       ),
     );
